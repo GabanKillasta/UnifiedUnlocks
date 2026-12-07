@@ -1,0 +1,13 @@
+/build/
+/retail-abi-report.json
+__pycache__/
+*.py[cod]
+*.dll
+*.exe
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.idb
+*.log
