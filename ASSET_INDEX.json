@@ -1,11 +1,16 @@
 {
   "package": "UnifiedUnlocks",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "bytes": 252,
-      "sha256": "272c1fbcdcfb25bf6fffb8066fb505175d1bd1077eeb2bd607dd23ca47078873"
+      "bytes": 393,
+      "sha256": "d85816efa16b21add2895c35f24047a4b1c7750103bf528c93420e664c32d265"
+    },
+    {
+      "path": "README.md",
+      "bytes": 2675,
+      "sha256": "3561d2ae6aab8a4a1bd36cf99a92d3aa42ed4555d34f65301d74ff5a22794f86"
     },
     {
       "path": "icon.png",
@@ -16,6 +21,11 @@
       "path": "licenses/NorthstarMods-MIT.txt",
       "bytes": 1068,
       "sha256": "28495422c9eb66888afb82c46b0c1294930e866d4648aaa0e43ee4dde442fddb"
+    },
+    {
+      "path": "licenses/ProfileConfigFix-MinHook.txt",
+      "bytes": 4446,
+      "sha256": "4f21f857550d7be854da6ea5f2da4e6775ca4e3fbb535e4f3d961c47d0bf3335"
     },
     {
       "path": "licenses/RSX-AGPL-3.0.txt",
@@ -29,8 +39,13 @@
     },
     {
       "path": "manifest.json",
-      "bytes": 365,
-      "sha256": "a054cbc514e84abfd97de4bc0f4eb9f38b00dd1eae4c55ecba12349e1df164dd"
+      "bytes": 312,
+      "sha256": "b7e07983a80fb48eacbe683a90b368c88cc4039dfebb21759109521f5930c672"
+    },
+    {
+      "path": "mod.json",
+      "bytes": 4487,
+      "sha256": "1ed283a27b04a39836f747a1b766aedc8e4794edcf2704f092399fe60bb27b65"
     },
     {
       "path": "mod/scripts/vscripts/_items.nut",
@@ -53,9 +68,14 @@
       "sha256": "18088515c57b34186092bba9278f567633a80172873ed187f08fbc71f24591d5"
     },
     {
-      "path": "mod.json",
-      "bytes": 4487,
-      "sha256": "2883c526a7f21f0f560f2566f0b6c0ab99d94a083ff3a9ac048e220ac38acde8"
+      "path": "paks/Warpaint_restoration.rpak",
+      "bytes": 36923125,
+      "sha256": "6028831925239a1845cb364293e65a316f0e25d561201df7eb3e250f75061bd4"
+    },
+    {
+      "path": "paks/Warpaint_restoration_stream.starpak",
+      "bytes": 418224072,
+      "sha256": "91a9b98c2a595a7e85a65775ab2bf0be67796151c12462e29b1f2523c37211f3"
     },
     {
       "path": "paks/apx_camo_icons.rpak",
@@ -68,14 +88,9 @@
       "sha256": "c387190caf552d102b48b39b8d26d3adbf229697a2f154989ff93de87c3e84cd"
     },
     {
-      "path": "paks/Warpaint_restoration.rpak",
-      "bytes": 36923125,
-      "sha256": "6028831925239a1845cb364293e65a316f0e25d561201df7eb3e250f75061bd4"
-    },
-    {
-      "path": "paks/Warpaint_restoration_stream.starpak",
-      "bytes": 418224072,
-      "sha256": "91a9b98c2a595a7e85a65775ab2bf0be67796151c12462e29b1f2523c37211f3"
+      "path": "plugins/ProfileConfigFix.dll",
+      "bytes": 183296,
+      "sha256": "abbb96e9bd65481443e67b7f50586843bac83b77f61ecffb648af09a286664de"
     },
     {
       "path": "plugins/UnifiedUnlocksRender.dll",
@@ -83,14 +98,14 @@
       "sha256": "eec2a03241956d930dc02f3afb9e41a9bf759e6dcd8ca125661681200a4367b8"
     },
     {
-      "path": "README.md",
-      "bytes": 1568,
-      "sha256": "bc9a9c664dd026ec8934ca093dcf891a8dc17e7a8b6637f3d26febea9d361245"
-    },
-    {
       "path": "sources/APEX-TEXTURE-SOURCES.md",
       "bytes": 3636,
       "sha256": "9b73904faac213e8b7b78dffae9bebbad593305412796eb402660b439c243571"
+    },
+    {
+      "path": "sources/PROFILE-CONFIG-FIX.md",
+      "bytes": 1106,
+      "sha256": "361dc6a1d069328898413c64e2b490db279ced8b4ff91b70b3d91e2bb0118527"
     }
   ]
 }
