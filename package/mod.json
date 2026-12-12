@@ -1,0 +1,198 @@
+{
+  "Name": "Local.UnifiedUnlocks",
+  "Version": "1.6.0",
+  "LoadPriority": 1,
+  "Description": "Restored hidden Elite skins, item unlocks and previews, with one shared renderer for the optional Apex add-on.",
+  "RequiredOnClient": false,
+  "ConVars": [
+    {
+      "Name": "uu_pilot_skins_0",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_1",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_2",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_3",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_4",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_5",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_6",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_7",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_8",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_9",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_10",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_11",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_12",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_13",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_14",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_15",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_16",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_17",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_18",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_19",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_20",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_21",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_22",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_23",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_24",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_25",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_26",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_27",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_28",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_29",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_30",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_pilot_skins_31",
+      "DefaultValue": "",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_equipped_pilot_loadout",
+      "DefaultValue": "-1",
+      "Flags": "ARCHIVE_PLAYERPROFILE"
+    },
+    {
+      "Name": "uu_native_render_request",
+      "DefaultValue": "",
+      "Flags": ""
+    },
+    {
+      "Name": "uu_native_render_ready",
+      "DefaultValue": "0",
+      "Flags": ""
+    },
+    {
+      "Name": "uu_native_render_status",
+      "DefaultValue": "waiting for native renderer",
+      "Flags": ""
+    }
+  ],
+  "Scripts": [
+    {
+      "Path": "uu_cosmetics.gnut",
+      "RunOn": "UI || (CLIENT && MP)",
+      "ClientCallback": {
+        "After": "UU_Cosmetics_Init"
+      }
+    }
+  ]
+}

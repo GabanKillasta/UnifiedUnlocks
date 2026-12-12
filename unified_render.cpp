@@ -1,4 +1,4 @@
-// UnifiedUnlocks render-only skin presentation, rebuilt for package 1.4.0.
+// UnifiedUnlocks shared render-only skin and Apex camo presentation prototype.
 // Retail engine offsets are pinned by SHA-256 and remain unchanged from 0.3.0.
 // Interface declarations checked against Ion ae960ecc405b81e2eae307e9c0e318388daa39ea.
 #define WIN32_LEAN_AND_MEAN
@@ -17,6 +17,7 @@ namespace uu {
 constexpr char kClientHash[] = "002B36487FEC7C98882929FBCCDB506D0146BBF3270CBB964A4D21C5EDF7EEBC";
 constexpr char kVstdlibHash[] = "B22952A07850D836BABDD726B27BBA87FD39228658AD44A170FD5E3B51B66CAF";
 constexpr char kEngineHash[] = "58EB1A1B44B30275BDD21368DE264D856BC310D37D93A0F76F111F0026913487";
+constexpr char kRtechHash[] = "D7D7230DEA3ED959422C3503F9E7C477DC356FF6CD9C3199D75A64F2BBC161DF";
 constexpr size_t kSkin = 0xF80, kCamo = 0xF88, kStudio = 0x1208;
 constexpr size_t kRequestCapacity = 512, kPathCapacity = 192;
 constexpr size_t kFrameStageSlot = 57;
@@ -25,6 +26,22 @@ constexpr size_t kFrameStageSlot = 57;
 constexpr size_t kIntSetterSlot = 1, kStringSetterSlot = 3;
 constexpr size_t kIntSetterRva = 0x4182C0, kStringSetterRva = 0x4182E0;
 constexpr int kRenderStart = 6, kRenderEnd = 7;
+// Logical catalog IDs are never passed directly to the engine beyond 263.
+// Only the twelve verified private rows can be remapped during rendering.
+constexpr int kApexCamoFirst = 200, kApexCamoCount = 452, kCamoLimit = 513;
+constexpr int kDirectCamoCount = 64, kBankFirst = 264, kBankCount = 12, kPhysicalCamoCount = 276;
+constexpr size_t kCamoCountRva = 0x2E3B0A8, kCamoArrayRva = 0x2E3B0B0, kPakApiRva = 0x893800;
+constexpr size_t kPakBindingByPathSlot = 0x68 / sizeof(void*);
+constexpr size_t kPakBindingByPathRva = 0x97D0, kFirstPersonProxyRva = 0x2CC490;
+constexpr size_t kEntityTableRva = 0xB0F030, kPlayerTitanSoul = 0x15D0, kSoulTitan = 0xB38, kTitanBoss = 0x104;
+#include "apex_camo_paths.inc"
+static_assert(sizeof(kApexCamoPaths) / sizeof(*kApexCamoPaths) == kApexCamoCount);
+static_assert(sizeof(kApexCamoNames) / sizeof(*kApexCamoNames) == kApexCamoCount);
+static_assert(sizeof(kApexCamoGuids) / sizeof(*kApexCamoGuids) == kApexCamoCount);
+static_assert(sizeof(kStockCamoNames) / sizeof(*kStockCamoNames) == 200);
+static_assert(sizeof(kBankCamoNames) / sizeof(*kBankCamoNames) == kBankCount);
+static_assert(sizeof(kBankCamoPaths) / sizeof(*kBankCamoPaths) == kBankCount);
+static_assert(sizeof(kBankCamoGuids) / sizeof(*kBankCamoGuids) == kBankCount);
 struct CSquirrelVM;
 enum class PluginString : int { Name, LogName, Dependency };
 enum class PluginField : int { Context, Color };
@@ -49,7 +66,7 @@ enum class State {
     WaitingModules, WaitingConvars, WaitingPlayer, EmptyRequest, InvalidRequest,
     UnsupportedBuild, InterfaceMismatch, HookConflict, HookLost, Unloading,
     EntityUnavailable, StudioUnavailable, StudioFormat, SkinBounds, ModelName,
-    ModelMismatch, SnapshotMismatch, Applied
+    ModelMismatch, SnapshotMismatch, CamoConfiguration, Applied
 };
 struct Status { State state = State::WaitingModules; char text[256] = "waiting for engine modules"; };
 SRWLOCK g_statusLock = SRWLOCK_INIT;
@@ -62,18 +79,56 @@ struct RenderGuard {
 };
 Status g_status;
 Sys* g_sys = nullptr;
-HMODULE g_engine = nullptr, g_vars = nullptr;
+HMODULE g_engine = nullptr, g_vars = nullptr, g_client = nullptr;
+std::atomic<HMODULE> g_verifiedRtech{nullptr};
 void* g_cvar = nullptr;
 void** g_slot = nullptr;
 FrameFn g_original = nullptr;
 LocalFn g_local = nullptr, g_viewPlayer = nullptr;
-EntityFn g_viewModel = nullptr, g_weapon = nullptr;
+EntityFn g_viewModel = nullptr, g_weapon = nullptr, g_firstPersonProxy = nullptr;
 std::atomic<bool> g_enabled{false}, g_resetRequested{false};
 std::atomic<unsigned> g_active{0};
 std::atomic<uint64_t> g_frames{0}, g_requests{0}, g_modelChecks{0}, g_snapshots{0}, g_applied{0};
 bool g_disabled = false, g_hashesChecked = false, g_lostHook = false;
 ULONGLONG g_lastReport = 0, g_lastAttempt = 0;
 char g_published[256]{};
+
+struct PerfCounters {
+    std::atomic<uint64_t> queries{0}, queryHits{0}, accessChecks{0}, pakCalls{0}, pakChecks{0}, residentChecks{0}, catalogScans{0}, schemaScans{0};
+};
+PerfCounters g_perf;
+struct ValidationBatch;
+thread_local ValidationBatch* g_validationBatch = nullptr;
+struct ValidationBatch {
+    ValidationBatch* previous = g_validationBatch;
+    std::array<MEMORY_BASIC_INFORMATION, 48> regions{};
+    size_t regionCount = 0;
+    bool pakChecked = false, pakGood = false;
+    void* pakGlobals = nullptr;
+    void* pakFind = nullptr;
+    ValidationBatch() { g_validationBatch = this; }
+    ~ValidationBatch() { g_validationBatch = previous; }
+    ValidationBatch(const ValidationBatch&) = delete;
+    ValidationBatch& operator=(const ValidationBatch&) = delete;
+};
+bool QueryMemory(uintptr_t cursor, MEMORY_BASIC_INFORMATION& output) {
+    if (g_validationBatch) {
+        for (size_t i = 0; i < g_validationBatch->regionCount; ++i) {
+            const auto& region = g_validationBatch->regions[i];
+            const uintptr_t begin = reinterpret_cast<uintptr_t>(region.BaseAddress);
+            if (cursor >= begin && cursor - begin < region.RegionSize) {
+                output = region;
+                g_perf.queryHits.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+        }
+    }
+    g_perf.queries.fetch_add(1, std::memory_order_relaxed);
+    if (!VirtualQuery(reinterpret_cast<void*>(cursor), &output, sizeof(output))) return false;
+    if (g_validationBatch && g_validationBatch->regionCount < g_validationBatch->regions.size())
+        g_validationBatch->regions[g_validationBatch->regionCount++] = output;
+    return true;
+}
 
 void Reason(State state, const char* text) {
     AcquireSRWLockExclusive(&g_statusLock);
@@ -93,13 +148,14 @@ void Log(const char* message, int level = 0) {
     OutputDebugStringA("\n");
 }
 bool Accessible(const void* input, size_t length, bool writable = false) {
+    g_perf.accessChecks.fetch_add(1, std::memory_order_relaxed);
     if (!input || !length) return false;
     uintptr_t cursor = reinterpret_cast<uintptr_t>(input);
     if (length > (std::numeric_limits<uintptr_t>::max)() - cursor) return false;
     const uintptr_t end = cursor + length;
     while (cursor < end) {
         MEMORY_BASIC_INFORMATION region{};
-        if (!VirtualQuery(reinterpret_cast<void*>(cursor), &region, sizeof(region)) || region.State != MEM_COMMIT ||
+        if (!QueryMemory(cursor, region) || region.State != MEM_COMMIT ||
             (region.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
         const DWORD protection = region.Protect & 0xFF;
         if (writable && protection != PAGE_READWRITE && protection != PAGE_WRITECOPY &&
@@ -118,7 +174,7 @@ bool CopyString(const char* input, char* output, size_t capacity) {
     while (copied < capacity) {
         const uintptr_t cursor = reinterpret_cast<uintptr_t>(input) + copied;
         MEMORY_BASIC_INFORMATION region{};
-        if (!VirtualQuery(reinterpret_cast<void*>(cursor), &region, sizeof(region)) || region.State != MEM_COMMIT ||
+        if (!QueryMemory(cursor, region) || region.State != MEM_COMMIT ||
             (region.Protect & (PAGE_NOACCESS | PAGE_GUARD))) break;
         const uintptr_t end = reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize;
         if (end <= cursor) break;
@@ -198,8 +254,8 @@ bool SetString(const char* name, const char* value) {
     set(iconvar, value);
     return true;
 }
-bool PublishReady(bool ready) {
-    auto var = Variable("uu_native_render_ready");
+bool PublishBoolean(const char* name, bool ready) {
+    auto var = Variable(name);
     if (!var) return false;
     void* iconvar = var + 0x30;
     using Setter = void (*)(void*, int);
@@ -209,9 +265,10 @@ bool PublishReady(bool ready) {
     char current[16]{};
     const char* wanted = ready ? "1" : "0";
     if (!CopyString(*reinterpret_cast<const char**>(var + 0x48), current, sizeof(current)) || strcmp(current, wanted))
-        return SetString("uu_native_render_ready", wanted);
+        return SetString(name, wanted);
     return true;
 }
+bool PublishReady(bool ready) { return PublishBoolean("uu_native_render_ready", ready); }
 
 void Normalize(char* path) {
     const size_t length = strlen(path);
@@ -228,9 +285,12 @@ const char* WeaponPath(const char* path) {
     const char* start = strstr(path, "weapons/");
     return start ? start : path;
 }
+const char* AssetPath(const char* path) { return !strncmp(path, "models/", 7) ? path + 7 : path; }
+enum class Presentation { Skin, Camo };
 struct Request {
+    Presentation presentation = Presentation::Skin;
     char viewModel[kPathCapacity]{}, weaponModel[kPathCapacity]{};
-    int skin = -1, viewSkin = -1, viewCamo = -2, weaponSkin = -1, weaponCamo = -2;
+    int skin = -1, camo = -1, logicalCamo = -1, viewSkin = -1, viewCamo = -2, weaponSkin = -1, weaponCamo = -2;
 };
 bool ParseInt(const char* text, int& value) {
     if (!text || !*text) return false;
@@ -247,41 +307,49 @@ bool ParseInt(const char* text, int& value) {
     value = negative ? -n : n;
     return true;
 }
-bool ModelPath(const char* path, bool viewmodel) {
+bool ModelPath(const char* path, bool viewmodel, bool allowTitanView = false) {
     const size_t length = strlen(path);
     return strstr(path, "weapons/") && length >= 4 && !strcmp(path + length - 4, ".mdl") &&
-        (!viewmodel || strstr(path, "ptpov_"));
+        (!viewmodel || strstr(path, "ptpov_") || (allowTitanView && strstr(path, "atpov_")));
 }
 bool ParseRequest(const char* input, Request& output) {
-    if (!input) { Reason(State::EmptyRequest, "waiting for a selected hidden skin request"); return false; }
+    if (!input) { Reason(State::EmptyRequest, "waiting for a selected skin or camo request"); return false; }
     char text[kRequestCapacity]{};
     if (!CopyString(input, text, sizeof(text))) { Reason(State::InvalidRequest, "request is unreadable or exceeds 511 characters"); return false; }
-    if (!*text) { Reason(State::EmptyRequest, "waiting for a selected hidden skin request"); return false; }
-    char* fields[7] = {text};
+    if (!*text) { Reason(State::EmptyRequest, "waiting for a selected skin or camo request"); return false; }
+    char* fields[8] = {text};
     size_t count = 1;
     for (char* p = text; *p; ++p) if (*p == ';') {
-        if (count == 7) { Reason(State::InvalidRequest, "request contains more than seven fields"); return false; }
+        if (count == 8) { Reason(State::InvalidRequest, "request contains more than eight fields"); return false; }
         *p = 0; fields[count++] = p + 1;
     }
-    if (count != 7) { Reason(State::InvalidRequest, "request must contain seven fields"); return false; }
-    if (strlen(fields[0]) >= kPathCapacity || strlen(fields[4]) >= kPathCapacity) {
+    const bool camoRequest = count == 8 && !strcmp(fields[0], "camo");
+    if (count != 7 && !camoRequest) { Reason(State::InvalidRequest, "expected seven skin fields or eight fields prefixed by camo"); return false; }
+    const size_t first = camoRequest ? 1 : 0;
+    if (strlen(fields[first]) >= kPathCapacity || strlen(fields[first + 4]) >= kPathCapacity) {
         Reason(State::InvalidRequest, "request model path is too long"); return false;
     }
     Request parsed;
-    strcpy_s(parsed.viewModel, fields[0]); strcpy_s(parsed.weaponModel, fields[4]);
+    parsed.presentation = camoRequest ? Presentation::Camo : Presentation::Skin;
+    strcpy_s(parsed.viewModel, fields[first]); strcpy_s(parsed.weaponModel, fields[first + 4]);
     Normalize(parsed.viewModel); Normalize(parsed.weaponModel);
-    if (!ModelPath(parsed.viewModel, true) || !ModelPath(parsed.weaponModel, false)) {
+    if (!ModelPath(parsed.viewModel, true, camoRequest) || !ModelPath(parsed.weaponModel, false)) {
         Reason(State::InvalidRequest, "request must name weapon MDL assets and a ptpov viewmodel"); return false;
     }
-    if (!ParseInt(fields[1], parsed.skin) || !ParseInt(fields[2], parsed.viewSkin) || !ParseInt(fields[3], parsed.viewCamo) ||
-        !ParseInt(fields[5], parsed.weaponSkin) || !ParseInt(fields[6], parsed.weaponCamo)) {
+    int selected = -1;
+    if (!ParseInt(fields[first + 1], selected) || !ParseInt(fields[first + 2], parsed.viewSkin) || !ParseInt(fields[first + 3], parsed.viewCamo) ||
+        !ParseInt(fields[first + 5], parsed.weaponSkin) || !ParseInt(fields[first + 6], parsed.weaponCamo)) {
         Reason(State::InvalidRequest, "request contains an invalid integer"); return false;
     }
-    if (parsed.skin < 2 || parsed.skin > 63 || parsed.viewSkin < 0 || parsed.viewSkin > 63 ||
+    if ((camoRequest ? selected < kApexCamoFirst || selected >= kApexCamoFirst + kApexCamoCount : selected < 2 || selected > 63) ||
+        parsed.viewSkin < 0 || parsed.viewSkin > 63 ||
         parsed.weaponSkin < 0 || parsed.weaponSkin > 63 || parsed.viewCamo < -1 || parsed.viewCamo > 1024 ||
         parsed.weaponCamo < -1 || parsed.weaponCamo > 1024) {
         Reason(State::InvalidRequest, "request skin or camo index is out of bounds"); return false;
     }
+    parsed.skin = camoRequest ? 1 : selected;
+    parsed.camo = camoRequest ? selected : -1;
+    parsed.logicalCamo = parsed.camo;
     output = parsed;
     return true;
 }
@@ -291,11 +359,64 @@ bool ReadRequest(Request& output) {
     return ParseRequest(*reinterpret_cast<const char**>(var + 0x48), output);
 }
 
-struct Saved { unsigned char* entity = nullptr; void* studio = nullptr; int skin = 0, camo = 0; };
-struct Verified { unsigned char* entity = nullptr; void* studio = nullptr; };
-Saved g_savedView, g_savedWeapon;
-Verified g_verifiedView, g_verifiedWeapon;
-int g_renderSkin = -1;
+enum class BodyKind { Pilot, Titan };
+struct BodyRequest {
+    BodyKind kind = BodyKind::Pilot;
+    char model[kPathCapacity]{};
+    int camo = -1, renderCamo = -1, observedSkin = -1, observedCamo = -2;
+    int Skin() const { return kind == BodyKind::Titan ? 2 : 1; }
+    int Camo() const { return renderCamo >= 0 ? renderCamo : camo; }
+};
+bool AvatarPath(const char* path, BodyKind kind, bool proxy) {
+    const char* asset = AssetPath(path);
+    const size_t length = strlen(asset);
+    if (length < 4 || strcmp(asset + length - 4, ".mdl") || strstr(asset, "..") || strchr(asset, ':')) return false;
+    // A first-person proxy may use an arms asset instead of the full avatar.
+    // Its identity is proven by the authoritative local CPlayer proxy getter.
+    if (proxy) return strchr(asset, '/') != nullptr;
+    return kind == BodyKind::Titan ? !strncmp(asset, "titans/", 7) : !strncmp(asset, "humans/pilots/", 14);
+}
+bool ParseBodyRequest(const char* input, BodyRequest& output, bool proxy = false) {
+    if (!input) return false;
+    char text[kRequestCapacity]{};
+    if (!CopyString(input, text, sizeof(text))) { Reason(State::InvalidRequest, "body request is unreadable or too long"); return false; }
+    if (!*text) return false;
+    char* fields[6] = {text};
+    size_t count = 1;
+    for (char* p = text; *p; ++p) if (*p == ';') {
+        if (count == 6) { Reason(State::InvalidRequest, "body request contains more than six fields"); return false; }
+        *p = 0; fields[count++] = p + 1;
+    }
+    if (count != 6 || strcmp(fields[0], "body") || (strcmp(fields[1], "pilot") && strcmp(fields[1], "titan"))) {
+        Reason(State::InvalidRequest, "body request must contain six fields and a pilot or titan kind"); return false;
+    }
+    BodyRequest parsed;
+    parsed.kind = !strcmp(fields[1], "titan") ? BodyKind::Titan : BodyKind::Pilot;
+    if (strlen(fields[2]) >= kPathCapacity) { Reason(State::InvalidRequest, "body model path is too long"); return false; }
+    strcpy_s(parsed.model, fields[2]); Normalize(parsed.model);
+    if (!AvatarPath(parsed.model, parsed.kind, proxy)) { Reason(State::InvalidRequest, "body model path does not match its avatar kind"); return false; }
+    if (!ParseInt(fields[3], parsed.camo) || !ParseInt(fields[4], parsed.observedSkin) || !ParseInt(fields[5], parsed.observedCamo) ||
+        parsed.camo < kApexCamoFirst || parsed.camo >= kApexCamoFirst + kApexCamoCount ||
+        parsed.observedSkin < 0 || parsed.observedSkin > 63 || parsed.observedCamo < -1 || parsed.observedCamo > 1024) {
+        Reason(State::InvalidRequest, "body request skin or camo snapshot is out of bounds"); return false;
+    }
+    output = parsed;
+    return true;
+}
+bool ReadBodyRequest(const char* name, BodyRequest& output, bool proxy) {
+    auto var = Variable(name);
+    return var && ParseBodyRequest(*reinterpret_cast<const char**>(var + 0x48), output, proxy);
+}
+
+#include "apex_camo_bank.inc"
+
+struct Saved {
+    unsigned char* entity = nullptr; void* studio = nullptr;
+    int skin = 0, camo = 0, renderSkin = -1, renderCamo = -1;
+};
+struct Verified { unsigned char* entity = nullptr; void* studio = nullptr; int skin = -1, camo = -1, logical = -1; };
+Saved g_savedView, g_savedWeapon, g_savedBody, g_savedProxy, g_savedTitan;
+Verified g_verifiedView, g_verifiedWeapon, g_verifiedBody, g_verifiedProxy, g_verifiedTitan;
 
 bool ValidateModel(unsigned char* entity, const char* wanted, int skin, const char* label) {
     char message[256]{};
@@ -311,7 +432,7 @@ bool ValidateModel(unsigned char* entity, const char* wanted, int skin, const ch
         sprintf_s(message, "%s studio header is not retail IDST version 53", label); Reason(State::StudioFormat, message); return false;
     }
     const int families = *reinterpret_cast<int*>(header + 228);
-    if (families < 2 || families > 64 || skin < 2 || skin >= families) {
+    if (families < 2 || families > 64 || skin < 1 || skin >= families) {
         sprintf_s(message, "%s skin rejected: wanted=%d model families=%d", label, skin, families); Reason(State::SkinBounds, message); return false;
     }
     const int offset = *reinterpret_cast<int*>(header + 12);
@@ -321,39 +442,119 @@ bool ValidateModel(unsigned char* entity, const char* wanted, int skin, const ch
         Reason(State::ModelName, "model header name is unreadable or too long"); return false;
     }
     Normalize(actual);
-    if (strcmp(WeaponPath(actual), WeaponPath(wanted))) {
+    if (strcmp(AssetPath(actual), AssetPath(wanted))) {
         sprintf_s(message, "%s model differs: actual=%.92s requested=%.92s", label, actual, wanted);
         Reason(State::ModelMismatch, message); return false;
     }
     ++g_modelChecks;
     return true;
 }
-bool Snapshot(unsigned char* entity, int skin, int observedSkin, int observedCamo, Verified& verified, const char* label) {
+bool Snapshot(unsigned char* entity, int skin, int camo, int observedSkin, int observedCamo, Verified& verified, const char* label, int logical = -1) {
     void* studio = *reinterpret_cast<void**>(entity + kStudio);
     const int currentSkin = *reinterpret_cast<int*>(entity + kSkin), currentCamo = *reinterpret_cast<int*>(entity + kCamo);
-    if (currentSkin == observedSkin && currentCamo == observedCamo) { verified = {entity, studio}; return true; }
+    if (currentSkin == observedSkin && currentCamo == observedCamo) { verified = {entity, studio, skin, camo, logical}; return true; }
     // A script tick may see this plugin's temporary render values. Accept that
     // only after this exact entity/studio pair has passed a real layout snapshot.
-    if (verified.entity == entity && verified.studio == studio && observedSkin == skin && observedCamo == -1) return true;
+    if (verified.entity == entity && verified.studio == studio && verified.skin == skin && verified.camo == camo && verified.logical == logical &&
+        observedSkin == skin && observedCamo == camo) return true;
     char message[256]{};
     sprintf_s(message, "%s snapshot differs: native=%d/%d script=%d/%d", label, currentSkin, currentCamo, observedSkin, observedCamo);
     Reason(State::SnapshotMismatch, message); return false;
 }
-void SaveAndApply(unsigned char* entity, int skin, Saved& saved) {
-    saved = {entity, *reinterpret_cast<void**>(entity + kStudio), *reinterpret_cast<int*>(entity + kSkin), *reinterpret_cast<int*>(entity + kCamo)};
+void SaveAndApply(unsigned char* entity, int skin, int camo, Saved& saved) {
+    saved = {entity, *reinterpret_cast<void**>(entity + kStudio), *reinterpret_cast<int*>(entity + kSkin),
+        *reinterpret_cast<int*>(entity + kCamo), skin, camo};
     *reinterpret_cast<int*>(entity + kSkin) = skin;
-    *reinterpret_cast<int*>(entity + kCamo) = -1;
+    *reinterpret_cast<int*>(entity + kCamo) = camo;
 }
-bool ApplyPair(unsigned char* view, unsigned char* weapon, const Request& request) {
+bool HasRenderOwner(unsigned char* entity) {
+    return entity && (entity == g_savedView.entity || entity == g_savedWeapon.entity ||
+        entity == g_savedBody.entity || entity == g_savedProxy.entity || entity == g_savedTitan.entity);
+}
+bool ValidatePair(unsigned char* view, unsigned char* weapon, const Request& request) {
+    if (request.presentation == Presentation::Camo && (request.camo != PhysicalCamo(request.logicalCamo, BankRole::MatchWeapon) ||
+        request.camo < kApexCamoFirst || request.camo >= kPhysicalCamoCount)) {
+        Reason(State::InvalidRequest, "logical camo was not translated to its weapon physical row"); return false;
+    }
+    if ((view && view == weapon) || HasRenderOwner(view) || HasRenderOwner(weapon)) {
+        Reason(State::EntityUnavailable, "weapon render entities alias another saved target"); return false;
+    }
     if (!ValidateModel(view, request.viewModel, request.skin, "viewmodel") ||
         !ValidateModel(weapon, request.weaponModel, request.skin, "weapon")) return false;
-    if (!Snapshot(view, request.skin, request.viewSkin, request.viewCamo, g_verifiedView, "viewmodel") ||
-        !Snapshot(weapon, request.skin, request.weaponSkin, request.weaponCamo, g_verifiedWeapon, "weapon")) return false;
-    SaveAndApply(view, request.skin, g_savedView); SaveAndApply(weapon, request.skin, g_savedWeapon);
-    g_renderSkin = request.skin;
+    return Snapshot(view, request.skin, request.camo, request.viewSkin, request.viewCamo, g_verifiedView, "viewmodel", request.logicalCamo) &&
+        Snapshot(weapon, request.skin, request.camo, request.weaponSkin, request.weaponCamo, g_verifiedWeapon, "weapon", request.logicalCamo);
+}
+bool CommitPair(unsigned char* view, unsigned char* weapon, const Request& request) {
+    SaveAndApply(view, request.skin, request.camo, g_savedView); SaveAndApply(weapon, request.skin, request.camo, g_savedWeapon);
     ++g_snapshots;
     Reason(State::Applied, "applied to local weapon and viewmodel during rendering");
     return true;
+}
+bool ApplyVerifiedPair(unsigned char* view, unsigned char* weapon, const Request& request) {
+    return ValidatePair(view, weapon, request) && CommitPair(view, weapon, request);
+}
+bool ApplyPair(unsigned char* view, unsigned char* weapon, const Request& request) {
+    if (request.presentation == Presentation::Skin) return ApplyVerifiedPair(view, weapon, request);
+    if (!CamoConfigured(request.logicalCamo)) return false;
+    Request resolved = request;
+    resolved.camo = PhysicalCamo(request.logicalCamo, BankRole::MatchWeapon);
+    if (!ValidatePair(view, weapon, resolved) || !BindLogicalCamo(request.logicalCamo, BankRole::MatchWeapon)) return false;
+    return CommitPair(view, weapon, resolved);
+}
+BankRole BodyRole(const Saved& saved) {
+    return &saved == &g_savedBody ? BankRole::MatchBody : &saved == &g_savedProxy ? BankRole::MatchProxy : BankRole::MatchOwnedTitan;
+}
+bool ValidateBody(unsigned char* entity, const BodyRequest& request, const Saved& saved, Verified& verified, const char* label) {
+    if (request.Camo() != PhysicalCamo(request.camo, BodyRole(saved)) || request.Camo() < kApexCamoFirst || request.Camo() >= kPhysicalCamoCount) {
+        Reason(State::InvalidRequest, "logical body camo was not translated to an engine row"); return false;
+    }
+    // Mounted Titan/body and occasional proxy aliases are normal. The first
+    // verified target owns the snapshot; never create a second restoration.
+    if (HasRenderOwner(entity)) return false;
+    return ValidateModel(entity, request.model, request.Skin(), label) &&
+        Snapshot(entity, request.Skin(), request.Camo(), request.observedSkin, request.observedCamo, verified, label, request.camo);
+}
+bool CommitBody(unsigned char* entity, const BodyRequest& request, Saved& saved) {
+    SaveAndApply(entity, request.Skin(), request.Camo(), saved);
+    ++g_snapshots;
+    Reason(State::Applied, "applied selected camo to a verified local avatar during rendering");
+    return true;
+}
+bool ApplyVerifiedBody(unsigned char* entity, const BodyRequest& request, Saved& saved, Verified& verified, const char* label) {
+    return ValidateBody(entity, request, saved, verified, label) && CommitBody(entity, request, saved);
+}
+bool ApplyBody(unsigned char* entity, const BodyRequest& request, Saved& saved, Verified& verified, const char* label) {
+    if (!CamoConfigured(request.camo)) return false;
+    const BankRole role = BodyRole(saved);
+    BodyRequest resolved = request;
+    resolved.renderCamo = PhysicalCamo(request.camo, role);
+    return ValidateBody(entity, resolved, saved, verified, label) && BindLogicalCamo(request.camo, role) && CommitBody(entity, resolved, saved);
+}
+unsigned char* FirstPersonProxy(unsigned char* player) {
+    return player && g_firstPersonProxy && Accessible(player, 0x2BF0) ? g_firstPersonProxy(player) : nullptr;
+}
+unsigned char* ResolveEntityHandle(unsigned char* table, uint32_t handle) {
+    const uint32_t index = handle & 0xFFFF, serial = handle >> 16;
+    if (!table || handle == 0xFFFFFFFF || index >= 0x4000 || !Accessible(table + size_t(index) * 32, 32)) return nullptr;
+    auto entry = table + size_t(index) * 32;
+    if (*reinterpret_cast<uint32_t*>(entry + 0x10) != serial) return nullptr;
+    auto entity = *reinterpret_cast<unsigned char**>(entry + 8);
+    return Accessible(entity, 12) && *reinterpret_cast<uint32_t*>(entity + 8) == handle ? entity : nullptr;
+}
+unsigned char* OwnedTitanFromTable(unsigned char* player, unsigned char* table) {
+    if (!Accessible(player, kPlayerTitanSoul + sizeof(uint32_t))) return nullptr;
+    const uint32_t playerHandle = *reinterpret_cast<uint32_t*>(player + 8);
+    if (ResolveEntityHandle(table, playerHandle) != player) return nullptr;
+    auto soul = ResolveEntityHandle(table, *reinterpret_cast<uint32_t*>(player + kPlayerTitanSoul));
+    if (!Accessible(soul, kSoulTitan + sizeof(uint32_t))) return nullptr;
+    auto titan = ResolveEntityHandle(table, *reinterpret_cast<uint32_t*>(soul + kSoulTitan));
+    if (!Accessible(titan, kTitanBoss + sizeof(uint32_t))) return nullptr;
+    return ResolveEntityHandle(table, *reinterpret_cast<uint32_t*>(titan + kTitanBoss)) == player ? titan : nullptr;
+}
+unsigned char* OwnedTitan(unsigned char* player) {
+    if (!g_client) return nullptr;
+    auto global = reinterpret_cast<unsigned char*>(g_client) + kEntityTableRva;
+    return Accessible(global, sizeof(void*)) ? OwnedTitanFromTable(player, *reinterpret_cast<unsigned char**>(global)) : nullptr;
 }
 bool SameEntity(unsigned char* current, const Saved& saved) {
     return current && current == saved.entity && Accessible(current, kStudio + sizeof(void*), true) &&
@@ -367,15 +568,18 @@ void RestoreOne(unsigned char* current, Saved& saved) {
     saved = {};
 }
 void Restore() {
-    if (!g_savedView.entity && !g_savedWeapon.entity) return;
+    if (!g_savedView.entity && !g_savedWeapon.entity && !g_savedBody.entity && !g_savedProxy.entity && !g_savedTitan.entity) return;
     auto player = g_local ? g_local(0) : nullptr;
+    RestoreOne(g_savedTitan.entity ? OwnedTitan(player) : nullptr, g_savedTitan);
+    RestoreOne(g_savedProxy.entity ? FirstPersonProxy(player) : nullptr, g_savedProxy);
+    RestoreOne(player, g_savedBody);
     RestoreOne(player && g_viewModel ? g_viewModel(player) : nullptr, g_savedView);
     RestoreOne(player && g_weapon ? g_weapon(player) : nullptr, g_savedWeapon);
 }
 void Reapply(unsigned char* current, const Saved& saved) {
     if (SameEntity(current, saved)) {
-        *reinterpret_cast<int*>(current + kSkin) = g_renderSkin;
-        *reinterpret_cast<int*>(current + kCamo) = -1;
+        *reinterpret_cast<int*>(current + kSkin) = saved.renderSkin;
+        *reinterpret_cast<int*>(current + kCamo) = saved.renderCamo;
     }
 }
 void Frame(void* object, int stage);
@@ -385,9 +589,11 @@ void Frame(void* object, int stage) {
     ++g_active;
     {
         RenderGuard lock;
-        if (stage != kRenderEnd) Restore();
+        ValidationBatch validation;
+        if (stage != kRenderEnd) { Restore(); RestoreBanks(); }
         if (stage == kRenderStart && g_enabled.load()) {
             ++g_frames;
+            ApplyPreviewBanks(); // Lobby model props exist even without a local player.
             auto player = g_local(0);
             if (player && player == g_viewPlayer(0)) {
                 Request request;
@@ -395,21 +601,41 @@ void Frame(void* object, int stage) {
                     ++g_requests;
                     if (ApplyPair(g_viewModel(player), g_weapon(player), request)) ++g_applied;
                 }
+                BodyRequest body;
+                if (ReadBodyRequest("uu_native_render_body_request", body, false)) {
+                    ++g_requests;
+                    if (ApplyBody(player, body, g_savedBody, g_verifiedBody, "local body")) ++g_applied;
+                }
+                if (ReadBodyRequest("uu_native_render_proxy_request", body, true)) {
+                    ++g_requests;
+                    if (ApplyBody(FirstPersonProxy(player), body, g_savedProxy, g_verifiedProxy, "local first-person proxy")) ++g_applied;
+                }
+                if (ReadBodyRequest("uu_native_render_titan_request", body, false) && body.kind == BodyKind::Titan) {
+                    ++g_requests;
+                    if (ApplyBody(OwnedTitan(player), body, g_savedTitan, g_verifiedTitan, "owned Titan body")) ++g_applied;
+                }
             } else Reason(State::WaitingPlayer, "waiting for the local first-person player");
         }
     }
     g_original(object, stage);
     {
         RenderGuard lock;
+        ValidationBatch validation;
         // Unload may remove our slot while an already-entered callback runs.
         // Restore rather than reapply in that case: no later stage-7 callback
         // is guaranteed to arrive after the slot is removed.
-        if (!g_enabled.load()) Restore();
-        else if (stage == kRenderStart && g_savedView.entity) {
+        if (!g_enabled.load()) { Restore(); RestoreBanks(); }
+        else if (stage == kRenderStart) {
+            if (!BanksStillOwned()) { Restore(); RestoreBanks(); g_catalogReady = false; }
             auto player = g_local(0);
-            if (player) { Reapply(g_viewModel(player), g_savedView); Reapply(g_weapon(player), g_savedWeapon); }
+            if (player) {
+                Reapply(g_viewModel(player), g_savedView); Reapply(g_weapon(player), g_savedWeapon);
+                Reapply(player, g_savedBody);
+                if (g_savedProxy.entity) Reapply(FirstPersonProxy(player), g_savedProxy);
+                if (g_savedTitan.entity) Reapply(OwnedTitan(player), g_savedTitan);
+            }
         }
-        if (stage == kRenderEnd) Restore();
+        if (stage == kRenderEnd) { Restore(); RestoreBanks(); }
     }
     --g_active;
 }
@@ -446,8 +672,10 @@ bool Attach() {
         g_disabled = true; Log(ReadStatus().text, 2); return false;
     }
     auto base = reinterpret_cast<unsigned char*>(client);
+    g_client = client;
     g_local = reinterpret_cast<LocalFn>(base + 0x14EF40); g_viewPlayer = reinterpret_cast<LocalFn>(base + 0x14EF00);
     g_viewModel = reinterpret_cast<EntityFn>(base + 0x14FFA0); g_weapon = reinterpret_cast<EntityFn>(base + 0xB19C0);
+    g_firstPersonProxy = reinterpret_cast<EntityFn>(base + kFirstPersonProxyRva);
     auto slot = *reinterpret_cast<void***>(object) + kFrameStageSlot;
     DWORD protection = 0;
     if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &protection)) {
@@ -460,8 +688,8 @@ bool Attach() {
         Reason(State::HookConflict, "frame-stage slot changed during attachment; no hook replaced"); g_disabled = true; return false;
     }
     g_slot = slot; g_enabled = true; PublishReady(true);
-    Reason(State::EmptyRequest, "renderer attached; waiting for a selected hidden skin request");
-    Log("Render 1.0.0 attached; retail hashes, VClient018 slot 57, and IConVar setters verified.");
+    Reason(State::EmptyRequest, "renderer attached; waiting for a selected skin or camo request");
+    Log("Render 1.2.1 full Apex prototype attached; scoped validation cache, 452 logical patterns, private banks, and retail ABI.");
     return true;
 }
 
@@ -471,20 +699,25 @@ void Tick() {
     if (g_slot && !OwnHook()) {
         if (!g_lostHook) Log("Frame-stage hook ownership changed; renderer paused. Restart after disabling the conflicting renderer plugin.", 2);
         g_lostHook = true; g_disabled = true; g_enabled = false;
-        if (!g_active.load()) { RenderGuard lock; Restore(); }
+        if (!g_active.load()) { RenderGuard lock; ValidationBatch validation; Restore(); RestoreBanks(); }
         Reason(State::HookLost, "frame-stage hook ownership changed; restart after removing the conflicting plugin");
     }
     if (g_resetRequested.exchange(false)) {
         if (g_active.load()) g_resetRequested = true;
         else {
-            { RenderGuard lock; Restore(); g_verifiedView = {}; g_verifiedWeapon = {}; }
+            { RenderGuard lock; ValidationBatch validation; Restore(); RestoreBanks(); g_catalogReady = false; g_verifiedView = {}; g_verifiedWeapon = {}; g_verifiedBody = {}; g_verifiedProxy = {}; g_verifiedTitan = {}; }
             SetString("uu_native_render_request", "");
+            SetString("uu_native_render_body_request", "");
+            SetString("uu_native_render_proxy_request", "");
+            SetString("uu_native_render_titan_request", "");
+            for (const char* name : kPreviewVariables) SetString(name, "-1");
             g_published[0] = 0;
         }
     }
     // Reassert a truthful handshake after convar/VM reloads; setters keep the
     // integer, float, and visible string value consistent.
     PublishReady(g_enabled.load() && OwnHook());
+    RefreshApexAvailability(now);
     const Status status = ReadStatus();
     if (strcmp(g_published, status.text)) {
         if (SetString("uu_native_render_status", status.text)) strcpy_s(g_published, status.text);
@@ -496,6 +729,11 @@ void Tick() {
             g_frames.load(), g_requests.load(), g_modelChecks.load(), g_snapshots.load(), g_applied.load(),
             int(g_enabled.load()), int(OwnHook()), status.text);
         Log(message);
+        char perf[512]{};
+        sprintf_s(perf, "perf queries=%llu regionCacheHits=%llu pakCalls=%llu pakChecks=%llu residentReads=%llu catalogScans=%llu schemaScans=%llu",
+            g_perf.queries.load(), g_perf.queryHits.load(), g_perf.pakCalls.load(), g_perf.pakChecks.load(),
+            g_perf.residentChecks.load(), g_perf.catalogScans.load(), g_perf.schemaScans.load());
+        Log(perf);
     }
 }
 bool Stop() {
@@ -503,8 +741,9 @@ bool Stop() {
     // attach a fresh hook while that unload is waiting for an in-flight call.
     g_disabled = true;
     g_enabled = false; PublishReady(false);
+    PublishBoolean("uu_apex_assets_ready", false);
     Reason(State::Unloading, "renderer stopped"); SetString("uu_native_render_status", ReadStatus().text);
-    if (!g_active.load()) { RenderGuard lock; Restore(); }
+    if (!g_active.load()) { RenderGuard lock; ValidationBatch validation; Restore(); RestoreBanks(); }
     if (g_slot) {
         if (!OwnHook()) {
             // A later hook might retain our callback as its original. Freeing
@@ -520,14 +759,18 @@ bool Stop() {
         g_slot = nullptr;
     }
     if (g_active.load()) return false;
-    { RenderGuard lock; Restore(); }
+    { RenderGuard lock; ValidationBatch validation; Restore(); RestoreBanks(); g_catalogReady = false; }
     SetString("uu_native_render_request", "");
+    SetString("uu_native_render_body_request", "");
+    SetString("uu_native_render_proxy_request", "");
+    SetString("uu_native_render_titan_request", "");
+    for (const char* name : kPreviewVariables) SetString(name, "-1");
     return true;
 }
 class Identity final : public Id {
     const char* GetString(PluginString value) override {
         switch (value) {
-        case PluginString::Name: return "Unified Unlocks Render 1.0.0";
+        case PluginString::Name: return "Unified Unlocks Render 1.2.1 full Apex prototype";
         case PluginString::LogName: return "UU_RENDER";
         case PluginString::Dependency: return "UU_RENDER";
         } return "";
@@ -538,7 +781,7 @@ class Lifecycle final : public Callbacks {
     void Init(HMODULE module, const PluginData*, bool) override {
         auto factory = reinterpret_cast<Factory>(GetProcAddress(module, "CreateInterface"));
         g_sys = factory ? static_cast<Sys*>(factory("NSSys001", nullptr)) : nullptr;
-        Log("Render 1.0.0 loaded; waiting for verified retail modules and mod convars.");
+        Log("Render 1.2.1 full Apex prototype loaded; waiting for verified retail modules and mod convars.");
     }
     void Finalize() override {}
     bool Unload() override { return Stop(); }
@@ -553,7 +796,7 @@ Lifecycle g_lifecycle;
 const char* g_testName = "not run";
 int g_testCount = 0;
 struct Fixture {
-    alignas(16) unsigned char entity[0x1300]{}, wrapper[16]{}, header[512]{};
+    alignas(16) unsigned char entity[0x2C00]{}, wrapper[16]{}, header[512]{};
     Fixture(const char* model) {
         *reinterpret_cast<void**>(entity + kStudio) = wrapper;
         *reinterpret_cast<void**>(wrapper + 8) = header;
@@ -583,10 +826,17 @@ void FixtureSetString(void* object, const char* value) {
 }
 unsigned char* g_fixtureView = nullptr;
 unsigned char* g_fixtureWeapon = nullptr;
+unsigned char* g_fixtureLocal = nullptr;
+unsigned char* g_fixtureProxy = nullptr;
 Request g_fixtureRequest;
+BodyRequest g_fixtureBodyRequest;
 void FixtureOriginal(void*, int) {}
 void FixtureDisableDuringFrame(void*, int) {
     ApplyPair(g_fixtureView, g_fixtureWeapon, g_fixtureRequest);
+    g_enabled = false;
+}
+void FixtureDisableBodyDuringFrame(void*, int) {
+    ApplyVerifiedBody(g_fixtureLocal, g_fixtureBodyRequest, g_savedBody, g_verifiedBody, "fixture body");
     g_enabled = false;
 }
 int SelfTest() {
@@ -621,6 +871,53 @@ int SelfTest() {
     CHECK(!ParseRequest("models/weapons/x/w_x.mdl;3;0;0;models/weapons/x/w_x.mdl;0;0", request), "missing first-person model");
     CHECK(ParseRequest("$\"MODELS\\WEAPONS\\x\\PTPOV_x.MDL\";3;0;-1;$\"models/weapons/x/w_x.mdl\";0;0", request), "asset wrapper normalization");
     CHECK(!strcmp(request.viewModel, "models/weapons/x/ptpov_x.mdl"), "normalized path contents");
+    CHECK(request.presentation == Presentation::Skin && request.skin == 3 && request.camo == -1,
+        "legacy request retains skin-only presentation");
+    const char* camoText = "camo;models/weapons/alternator_smg/ptpov_alternator_smg.mdl;200;0;4;models/weapons/alternator_smg/w_alternator_smg.mdl;0;4";
+    Request camoRequest;
+    CHECK(ParseRequest(camoText, camoRequest) && camoRequest.presentation == Presentation::Camo &&
+        camoRequest.skin == 1 && camoRequest.camo == 200, "first Apex camo uses the model camo family");
+    CHECK(ParseRequest("camo;models/weapons/x/ptpov_x.mdl;263;1;263;models/weapons/x/w_x.mdl;1;263", request) && request.camo == 263,
+        "last packaged Apex camo is accepted");
+    CHECK(!ParseRequest("camo;models/weapons/x/ptpov_x.mdl;199;0;0;models/weapons/x/w_x.mdl;0;0", request), "Apex mode cannot overwrite stock camo slots");
+    CHECK(!ParseRequest("camo;models/weapons/x/ptpov_x.mdl;652;0;0;models/weapons/x/w_x.mdl;0;0", request), "Apex mode cannot select unpackaged logical camo IDs");
+    CHECK(!ParseRequest("texture;models/weapons/x/ptpov_x.mdl;200;0;0;models/weapons/x/w_x.mdl;0;0", request), "unknown presentation prefix rejected");
+    CHECK(!ParseRequest("camo;models/weapons/x/ptpov_x.mdl;200;0;0;models/weapons/x/w_x.mdl;0;0;extra", request), "Apex extra fields rejected");
+    CHECK(!ParseRequest("camo;models/weapons/x/ptpov_x.mdl;200;0;0;models/weapons/x/w_x.mdl;0", request), "Apex truncated request rejected");
+    CHECK(!ParseRequest("models/weapons/x/ptpov_x.mdl;1;0;0;models/weapons/x/w_x.mdl;0;0", request), "legacy skin mode still rejects camo-family skin 1");
+    std::array<void*, kCamoLimit> camoEntries{};
+    void* fixtureBinding = &camoEntries;
+    camoEntries[kApexCamoFirst] = &fixtureBinding;
+    CHECK(CamoTableMatches(264, camoEntries.data(), 200, &fixtureBinding), "configured appended camo row matches its exact binding");
+    CHECK(!CamoTableMatches(200, camoEntries.data(), 200, &fixtureBinding), "stock-only config cannot satisfy an Apex request");
+    CHECK(!CamoTableMatches(514, camoEntries.data(), 200, &fixtureBinding), "implausible config count rejected");
+    CHECK(!CamoTableMatches(264, nullptr, 200, &fixtureBinding), "missing camo lookup array rejected");
+    CHECK(!CamoTableMatches(264, camoEntries.data(), 199, &fixtureBinding), "stock row is never treated as an Apex row");
+    CHECK(!CamoTableMatches(264, camoEntries.data(), 200, nullptr), "missing RPak binding rejected");
+    CHECK(!CamoTableMatches(264, camoEntries.data(), 201, &fixtureBinding), "a different binding row cannot satisfy the selection");
+    Request titanWeapon;
+    CHECK(ParseRequest("camo;models/weapons/titan_predator/atpov_titan_predator.mdl;200;0;4;models/weapons/titan_predator/w_titan_predator.mdl;0;4", titanWeapon),
+        "Titan camo request accepts the actual atpov weapon model convention");
+    CHECK(!ParseRequest("models/weapons/titan_predator/atpov_titan_predator.mdl;3;0;4;models/weapons/titan_predator/w_titan_predator.mdl;0;4", titanWeapon),
+        "legacy hidden skin protocol retains its ptpov viewmodel guard");
+    BodyRequest pilotBody, titanBody, pilotProxy, bodyScratch;
+    CHECK(ParseBodyRequest("body;pilot;models/humans/pilots/pilot_medium_stim.mdl;200;0;4", pilotBody) && pilotBody.Skin() == 1,
+        "pilot body uses the retail camo skin family 1");
+    CHECK(ParseBodyRequest("body;titan;models/titans/medium/titan_atlas.mdl;263;0;6", titanBody) && titanBody.Skin() == 2,
+        "Titan body uses the retail camo skin family 2");
+    CHECK(ParseBodyRequest("body;pilot;models/weapons/arms/arms_assault.mdl;201;0;7", pilotProxy, true),
+        "verified first-person proxy may use an arms model");
+    CHECK(!ParseBodyRequest("body;pilot;models/weapons/arms/arms_assault.mdl;201;0;7", bodyScratch),
+        "an arms model cannot be submitted as the actual player body");
+    CHECK(!ParseBodyRequest("body;pilot;models/titans/medium/titan_atlas.mdl;200;0;4", bodyScratch), "pilot body cannot use a Titan model path");
+    CHECK(!ParseBodyRequest("body;npc;models/humans/pilots/pilot_medium_stim.mdl;200;0;4", bodyScratch), "unknown avatar kind rejected");
+    CHECK(!ParseBodyRequest("body;pilot;models/humans/pilots/pilot_medium_stim.mdl;199;0;4", bodyScratch), "body cannot request a stock camo slot");
+    CHECK(!ParseBodyRequest("body;pilot;models/humans/pilots/pilot_medium_stim.mdl;652;0;4", bodyScratch), "body cannot request an unpackaged logical camo ID");
+    CHECK(!ParseBodyRequest("body;pilot;models/humans/pilots/pilot_medium_stim.mdl;200;64;4", bodyScratch), "body snapshot skin bound enforced");
+    CHECK(!ParseBodyRequest("body;pilot;models/humans/pilots/pilot_medium_stim.mdl;200;0;-2", bodyScratch), "body snapshot camo bound enforced");
+    CHECK(!ParseBodyRequest("body;pilot;models/humans/pilots/pilot_medium_stim.mdl;200;0;4;extra", bodyScratch), "body extra field rejected");
+    CHECK(!ParseBodyRequest("body;pilot;models/humans/pilots/pilot_medium_stim.mdl;200;0", bodyScratch), "body truncated snapshot rejected");
+    CHECK(!ParseBodyRequest("", bodyScratch), "empty body request leaves weapon presentation independent");
     SYSTEM_INFO info{}; GetSystemInfo(&info);
     auto pages = static_cast<char*>(VirtualAlloc(nullptr, size_t(info.dwPageSize) * 2, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
     CHECK(pages != nullptr, "guard-page fixture allocation");
@@ -660,6 +957,32 @@ int SelfTest() {
     RestoreOne(view.entity, g_savedView); RestoreOne(weapon.entity, g_savedWeapon);
     g_verifiedView = {}; g_verifiedWeapon = {};
     CHECK(!ApplyPair(view.entity, weapon.entity, rendered), "unverified rendered-looking snapshot is rejected");
+    CHECK(!ApplyPair(view.entity, weapon.entity, camoRequest) && ReadStatus().state == State::CamoConfiguration &&
+        view.Skin() == 0 && weapon.Skin() == 0, "Apex request fails closed without the real loaded configuration");
+    CHECK(ApplyPair(view.entity, weapon.entity, request), "prepare skin-to-camo mode transition guard");
+    RestoreOne(view.entity, g_savedView); RestoreOne(weapon.entity, g_savedWeapon);
+    Request camoRendered = camoRequest;
+    camoRendered.viewSkin = camoRendered.weaponSkin = 1; camoRendered.viewCamo = camoRendered.weaponCamo = 200;
+    CHECK(!ApplyVerifiedPair(view.entity, weapon.entity, camoRendered), "old skin-mode proof does not authorize a new camo-mode snapshot");
+    *reinterpret_cast<int*>(view.header + 228) = 2; *reinterpret_cast<int*>(weapon.header + 228) = 2;
+    CHECK(ApplyVerifiedPair(view.entity, weapon.entity, camoRequest), "normal camo works on a model with only stock and camo families");
+    CHECK(view.Skin() == 1 && view.Camo() == 200 && weapon.Skin() == 1 && weapon.Camo() == 200,
+        "Apex presentation applies requested camo to both local entities");
+    view.Skin() = 0; view.Camo() = 4; weapon.Skin() = 0; weapon.Camo() = 4;
+    Reapply(view.entity, g_savedView); Reapply(weapon.entity, g_savedWeapon);
+    CHECK(view.Skin() == 1 && view.Camo() == 200 && weapon.Skin() == 1 && weapon.Camo() == 200,
+        "Apex values survive engine frame-stage replacement");
+    RestoreOne(view.entity, g_savedView); RestoreOne(weapon.entity, g_savedWeapon);
+    CHECK(view.Skin() == 0 && view.Camo() == 4 && weapon.Skin() == 0 && weapon.Camo() == 4,
+        "Apex presentation restores both server-owned skin and camo values");
+    CHECK(ApplyVerifiedPair(view.entity, weapon.entity, camoRendered), "verified script snapshot may observe the temporary Apex values");
+    RestoreOne(view.entity, g_savedView); RestoreOne(weapon.entity, g_savedWeapon);
+    Request anotherCamo = camoRendered; anotherCamo.camo = anotherCamo.viewCamo = anotherCamo.weaponCamo = 201;
+    CHECK(!ApplyVerifiedPair(view.entity, weapon.entity, anotherCamo), "different Apex selection requires a fresh real snapshot");
+    *reinterpret_cast<int*>(weapon.header + 228) = 1;
+    CHECK(!ApplyVerifiedPair(view.entity, weapon.entity, camoRequest) && view.Skin() == 0 && view.Camo() == 4,
+        "missing world-model camo family cannot partially apply viewmodel");
+    *reinterpret_cast<int*>(view.header + 228) = 8; *reinterpret_cast<int*>(weapon.header + 228) = 8;
     *reinterpret_cast<int*>(weapon.header + 228) = 3;
     CHECK(!ApplyPair(view.entity, weapon.entity, request) && view.Skin() == 0, "world-model bounds cannot partially apply viewmodel");
     *reinterpret_cast<int*>(weapon.header + 228) = 8;
@@ -684,7 +1007,97 @@ int SelfTest() {
     CHECK(!Stop() && g_disabled && g_slot == &slot && slot == nullptr, "refuse unload through a foreign hook chain without reattachment");
     slot = reinterpret_cast<void*>(&Frame); g_original = &FixtureOriginal;
     CHECK(Stop() && g_disabled && !g_slot && slot == reinterpret_cast<void*>(&FixtureOriginal), "owned hook unload restores the original callback without reattachment");
+    g_verifiedView = {}; g_verifiedWeapon = {}; g_verifiedBody = {}; g_verifiedProxy = {}; g_verifiedTitan = {};
+    Fixture pilot("humans/pilots/pilot_medium_stim.mdl"), proxy("weapons/arms/arms_assault.mdl"), titan("titans/medium/titan_atlas.mdl");
+    proxy.Camo() = 7; titan.Camo() = 6;
+    CHECK(!ApplyBody(pilot.entity, pilotBody, g_savedBody, g_verifiedBody, "test body") && pilot.Skin() == 0,
+        "body camo cannot bypass missing actual asset configuration");
+    CHECK(!ApplyVerifiedPair(view.entity, view.entity, request) && !g_savedView.entity && view.Skin() == 0,
+        "weapon/viewmodel alias cannot create two saved snapshots");
+    CHECK(ApplyVerifiedPair(view.entity, weapon.entity, request), "prepare simultaneous legacy weapon presentation");
+    CHECK(ApplyVerifiedBody(pilot.entity, pilotBody, g_savedBody, g_verifiedBody, "test body"), "apply local pilot body independently of weapon request");
+    CHECK(ApplyVerifiedBody(proxy.entity, pilotProxy, g_savedProxy, g_verifiedProxy, "test proxy"), "apply a separately verified first-person proxy");
+    CHECK(ApplyVerifiedBody(titan.entity, titanBody, g_savedTitan, g_verifiedTitan, "test Titan"), "apply owned Titan body with family 2");
+    CHECK(view.Skin() == 3 && view.Camo() == -1 && pilot.Skin() == 1 && pilot.Camo() == 200 &&
+        proxy.Skin() == 1 && proxy.Camo() == 201 && titan.Skin() == 2 && titan.Camo() == 263,
+        "weapon, pilot, proxy, and Titan retain independent render targets");
+    CHECK(!ApplyVerifiedBody(pilot.entity, pilotBody, g_savedProxy, g_verifiedProxy, "alias") && g_savedProxy.entity == proxy.entity,
+        "body/proxy alias skips duplicate snapshot ownership");
+    CHECK(!ApplyVerifiedBody(titan.entity, titanBody, g_savedBody, g_verifiedBody, "alias") && g_savedBody.entity == pilot.entity,
+        "mounted-body/owned-Titan alias skips duplicate snapshot ownership");
+    view.Skin() = weapon.Skin() = pilot.Skin() = proxy.Skin() = titan.Skin() = 0;
+    view.Camo() = weapon.Camo() = pilot.Camo() = proxy.Camo() = titan.Camo() = 0;
+    Reapply(view.entity, g_savedView); Reapply(weapon.entity, g_savedWeapon); Reapply(pilot.entity, g_savedBody);
+    Reapply(proxy.entity, g_savedProxy); Reapply(titan.entity, g_savedTitan);
+    CHECK(view.Skin() == 3 && view.Camo() == -1 && weapon.Skin() == 3 && weapon.Camo() == -1 &&
+        pilot.Skin() == 1 && pilot.Camo() == 200 && proxy.Skin() == 1 && proxy.Camo() == 201 && titan.Skin() == 2 && titan.Camo() == 263,
+        "per-entity saved targets reapply without cross-contaminating concurrent cosmetic modes");
+    RestoreOne(view.entity, g_savedView); RestoreOne(weapon.entity, g_savedWeapon); RestoreOne(pilot.entity, g_savedBody);
+    RestoreOne(proxy.entity, g_savedProxy); RestoreOne(titan.entity, g_savedTitan);
+    CHECK(view.Skin() == 0 && view.Camo() == 4 && weapon.Skin() == 0 && weapon.Camo() == 4 &&
+        pilot.Skin() == 0 && pilot.Camo() == 4 && proxy.Skin() == 0 && proxy.Camo() == 7 && titan.Skin() == 0 && titan.Camo() == 6,
+        "all concurrent targets restore their own original server-owned values");
+    g_fixtureLocal = pilot.entity; g_fixtureProxy = proxy.entity;
+    g_local = +[](int) -> unsigned char* { return g_fixtureLocal; };
+    g_firstPersonProxy = +[](void*) -> unsigned char* { return g_fixtureProxy; };
+    CHECK(FirstPersonProxy(pilot.entity) == proxy.entity && !FirstPersonProxy(nullptr), "proxy access requires the current local player and a valid getter");
+    CHECK(ApplyVerifiedBody(pilot.entity, pilotBody, g_savedBody, g_verifiedBody, "body only"), "prepare body-only restoration without a weapon snapshot");
+    Restore();
+    CHECK(pilot.Skin() == 0 && pilot.Camo() == 4 && !g_savedBody.entity, "body restores when weapon request is absent");
+    CHECK(ApplyVerifiedBody(proxy.entity, pilotProxy, g_savedProxy, g_verifiedProxy, "proxy only"), "prepare proxy-only restoration without a weapon snapshot");
+    Restore();
+    CHECK(proxy.Skin() == 0 && proxy.Camo() == 7 && !g_savedProxy.entity, "proxy restores when weapon request is absent");
+    CHECK(ApplyVerifiedBody(proxy.entity, pilotProxy, g_savedProxy, g_verifiedProxy, "proxy disappears"), "prepare missing-proxy ownership guard");
+    g_fixtureProxy = nullptr;
+    Restore();
+    CHECK(!g_savedProxy.entity && proxy.Skin() == 1 && proxy.Camo() == 201, "missing current proxy clears snapshot without writing an unowned entity");
+    proxy.Skin() = 0; proxy.Camo() = 7; g_fixtureProxy = proxy.entity;
+    CHECK(ApplyVerifiedBody(pilot.entity, pilotBody, g_savedBody, g_verifiedBody, "respawn"), "prepare replaced-player restoration guard");
+    Fixture replacement("humans/pilots/pilot_medium_stim.mdl");
+    g_fixtureLocal = replacement.entity; Restore();
+    CHECK(replacement.Skin() == 0 && replacement.Camo() == 4 && !g_savedBody.entity, "respawn never restores an old snapshot through a different player entity");
+    pilot.Skin() = 0; pilot.Camo() = 4; g_fixtureLocal = pilot.entity;
+    g_fixtureBodyRequest = pilotBody; g_original = &FixtureDisableBodyDuringFrame; g_enabled = false;
+    Frame(nullptr, kRenderStart);
+    CHECK(pilot.Skin() == 0 && pilot.Camo() == 4 && !g_savedBody.entity && !g_active.load(),
+        "in-flight body-only callback restores when renderer stops before return");
+    std::array<unsigned char, 16 * 32> entityTable{};
+    Fixture soul("titans/medium/titan_atlas.mdl"), otherPlayer("humans/pilots/pilot_medium_stim.mdl");
+    auto registerEntity = [&entityTable](Fixture& fixture, uint32_t index, uint32_t serial) {
+        const uint32_t handle = index | (serial << 16);
+        *reinterpret_cast<uint32_t*>(fixture.entity + 8) = handle;
+        auto entry = entityTable.data() + size_t(index) * 32;
+        *reinterpret_cast<unsigned char**>(entry + 8) = fixture.entity;
+        *reinterpret_cast<uint32_t*>(entry + 0x10) = serial;
+        return handle;
+    };
+    const uint32_t localHandle = registerEntity(pilot, 1, 7), soulHandle = registerEntity(soul, 2, 9);
+    const uint32_t titanHandle = registerEntity(titan, 3, 11), otherHandle = registerEntity(otherPlayer, 4, 13);
+    *reinterpret_cast<uint32_t*>(pilot.entity + kPlayerTitanSoul) = soulHandle;
+    *reinterpret_cast<uint32_t*>(soul.entity + kSoulTitan) = titanHandle;
+    *reinterpret_cast<uint32_t*>(titan.entity + kTitanBoss) = localHandle;
+    CHECK(OwnedTitanFromTable(pilot.entity, entityTable.data()) == titan.entity, "owned Titan resolves only through the local player's serial-checked soul and boss chain");
+    CHECK(!ResolveEntityHandle(entityTable.data(), 0xFFFFFFFF) && !ResolveEntityHandle(entityTable.data(), 0x4000), "invalid and out-of-range entity handles rejected");
+    *reinterpret_cast<uint32_t*>(titan.entity + kTitanBoss) = otherHandle;
+    CHECK(!OwnedTitanFromTable(pilot.entity, entityTable.data()), "another player's Titan is never a valid local presentation target");
+    *reinterpret_cast<uint32_t*>(titan.entity + kTitanBoss) = localHandle;
+    *reinterpret_cast<uint32_t*>(entityTable.data() + 3 * 32 + 0x10) = 12;
+    CHECK(!OwnedTitanFromTable(pilot.entity, entityTable.data()), "reused Titan entity slot with a new serial is rejected");
+    *reinterpret_cast<uint32_t*>(entityTable.data() + 3 * 32 + 0x10) = 11;
+    *reinterpret_cast<uint32_t*>(titan.entity + 8) = titanHandle + 1;
+    CHECK(!OwnedTitanFromTable(pilot.entity, entityTable.data()), "resolved Titan must also retain its exact reference handle");
+    *reinterpret_cast<uint32_t*>(titan.entity + 8) = titanHandle;
+    *reinterpret_cast<uint32_t*>(pilot.entity + kPlayerTitanSoul) = 0xFFFFFFFF;
+    CHECK(!OwnedTitanFromTable(pilot.entity, entityTable.data()), "missing Titan soul cannot fall back to an index scan");
+    *reinterpret_cast<uint32_t*>(pilot.entity + kPlayerTitanSoul) = soulHandle;
+    CHECK(ApplyVerifiedBody(titan.entity, titanBody, g_savedTitan, g_verifiedTitan, "owner changes"), "prepare Titan ownership-change restoration guard");
+    *reinterpret_cast<uint32_t*>(titan.entity + kTitanBoss) = otherHandle;
+    RestoreOne(OwnedTitanFromTable(pilot.entity, entityTable.data()), g_savedTitan);
+    CHECK(!g_savedTitan.entity && titan.Skin() == 2 && titan.Camo() == 263, "lost Titan ownership clears snapshot without writing another player's entity");
+#include "apex_bank_tests.inc"
+    g_local = nullptr; g_firstPersonProxy = nullptr; g_fixtureLocal = nullptr; g_fixtureProxy = nullptr;
     g_slot = nullptr; g_original = nullptr; g_verifiedView = {}; g_verifiedWeapon = {}; g_disabled = false;
+    g_verifiedBody = {}; g_verifiedProxy = {}; g_verifiedTitan = {};
     g_frames = 0; g_requests = 0; g_modelChecks = 0; g_snapshots = 0; g_applied = 0;
     Reason(State::WaitingModules, "waiting for engine modules");
     g_testName = "all checks passed";

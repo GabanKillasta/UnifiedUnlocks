@@ -1,0 +1,7 @@
+{
+  "Preload": {},
+  "Postload": {
+    "Warpaint_restoration.rpak": "common.rpak",
+    "apx_camo_icons.rpak": "ui_mp.rpak"
+  }
+}

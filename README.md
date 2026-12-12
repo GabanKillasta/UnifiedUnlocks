@@ -1,34 +1,22 @@
-# UnifiedUnlocks renderer source
+# Unified Unlocks
 
-Source for the native skin renderer shipped with **UnifiedUnlocks 1.4.0**. This renderer was vibe coded with AI assistance. The full mod, game assets, and compiled DLL are not included here.
+Restores hidden Elite weapon skins, missing materials, unlocks and preview icons. Skin selections are saved per pilot loadout.
 
-The renderer temporarily applies a selected skin to the local first-person weapon and viewmodel at render start, reapplies it after the engine's frame-stage work, and restores the original values at render end. It validates the game DLL hashes, model identity, skin bounds, and observed state before writing. It does not change server persistence or make hidden skins visible to other players.
+Built and checked with **Ion 1.31.15 Patch 1**. The Thunderstore Ion dependency is an older packaged build; install the tested [Ion GitHub release](https://github.com/r2ion/Ion/releases/tag/v1.31.15_1) if needed.
 
-## Build and test
+Install through a mod manager. For manual installation, extract this ZIP into its own folder under `Titanfall2/R2Northstar/packages/`, then fully restart Ion. Do not use live mod reloads for these native packages.
 
-Requires Windows x64, Visual Studio C++ Build Tools, and the Windows 10 or 11 SDK. Run:
+## Compatibility
 
-```bat
-build.cmd
-```
+Keep one UnifiedUnlocks installation. Remove the old combined `Gaban-UnifiedUnlocks-ApexTest` package before installing this split release. Install `Apex_Camos` separately to add its patterns. The base owns the single rendering DLL and shared preview atlas; the add-on supplies the Apex menus and textures.
 
-The script accepts an existing MSVC x64 developer environment or finds Visual Studio through `vswhere`. It builds `build\UnifiedUnlocksRender.dll` and runs 40 isolated self-tests covering request parsing, memory guards, model validation, apply/restore behavior, convar dispatch, and hook ownership. The tests do not require the game or establish compatibility with every Ion version.
+Hidden skins are local cosmetics on Respawn servers; other players see the server-accepted skin. Weapon replacements and other camo/menu overhauls may conflict. Some unused artwork is unfinished.
 
-For a separate read-only check of the pinned retail engine ABI, use Python 3:
+## Credits
 
-```bat
-py -3 verify_retail_abi.py "path\to\Titanfall2\bin\x64_retail\engine.dll"
-```
+Restored materials: [Creamy_jpg / WARPAINTS_MINUS](https://thunderstore.io/c/northstar/p/Creamy_jpg/WARPAINTS_MINUS/). Script foundations: R2Northstar / Ion. Renderer and integration: GabanKillasta. The shared preview atlas includes optional add-on thumbnails, which do not enable Apex textures by themselves. See `licenses/` and `sources/` for notices.
+This project is AI-assisted. Third-party artwork and code retain their original ownership and notices.
 
-This checker parses the file as data; it does not load the game DLL. An optional `--report report.json` saves its result.
+## Repository and downloads
 
-## Shipped build
-
-The C++ source is the exact source used for the installed renderer. Its interfaces were checked against Ion commit `ae960ecc405b81e2eae307e9c0e318388daa39ea`.
-
-- `unified_render.cpp` SHA-256: `abad94c7dc36c58b4c0ce471f0f4d2c53d2c0307b0f3fa3f068ef368c72c6056`
-- Shipped `UnifiedUnlocksRender.dll` SHA-256: `08e446e850ea467b0763ee2fd454812f20c0cd21928a95363ea03f9b89ea9ebf`
-
-Rebuild hashes can differ with compiler versions and PE timestamps. Menu selection, weapon switching, respawns, and map changes still require in-game testing with the full mod.
-
-Code in this repository is provided under the MIT license in `LICENSE`.
+Text scripts and metadata are in `package/`. Complete install/upload ZIPs are attached to this repository's GitHub releases, including binary textures/models that are too large for ordinary Git commits. `ASSET_INDEX.json` records every payload file and SHA-256. Do not install the source tree as a complete mod without the matching release assets.

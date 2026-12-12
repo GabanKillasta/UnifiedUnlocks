@@ -1,0 +1,507 @@
+untyped
+
+global function UU_GetLocalSkin
+global function UU_SetLocalSkin
+#if UI
+global function UU_RecordPilotSkinSelection
+#endif
+#if CLIENT
+global function UU_Cosmetics_Init
+#endif
+
+// Preserve the existing per-loadout archive format when updating the package.
+const int UU_SAVED_LOADOUT_LIMIT = 32
+table<string, int> UU_WEAPON_FAMILY_COUNTS = {
+    ["mp_weapon_rspn101"] = 11,
+    ["mp_weapon_rspn101_og"] = 8,
+    ["mp_weapon_hemlok"] = 8,
+    ["mp_weapon_vinson"] = 9,
+    ["mp_weapon_g2"] = 8,
+    ["mp_weapon_alternator_smg"] = 8,
+    ["mp_weapon_car"] = 9,
+    ["mp_weapon_r97"] = 8,
+    ["mp_weapon_hemlok_smg"] = 8,
+    ["mp_weapon_esaw"] = 9,
+    ["mp_weapon_lstar"] = 8,
+    ["mp_weapon_lmg"] = 10,
+    ["mp_weapon_doubletake"] = 8,
+    ["mp_weapon_sniper"] = 8,
+    ["mp_weapon_dmr"] = 8,
+    ["mp_weapon_shotgun"] = 8,
+    ["mp_weapon_mastiff"] = 8,
+    ["mp_weapon_pulse_lmg"] = 8,
+    ["mp_weapon_epg"] = 8,
+    ["mp_weapon_smr"] = 8,
+    ["mp_weapon_softball"] = 8,
+    ["mp_weapon_shotgun_pistol"] = 8,
+    ["mp_weapon_semipistol"] = 8,
+    ["mp_weapon_autopistol"] = 8,
+    ["mp_weapon_smart_pistol"] = 3,
+    ["mp_weapon_wingman"] = 8,
+    ["mp_weapon_wingman_n"] = 8,
+    ["mp_weapon_rocket_launcher"] = 5,
+    ["mp_weapon_defender"] = 5,
+    ["mp_weapon_mgl"] = 5,
+    ["mp_weapon_arc_launcher"] = 5,
+}
+
+int function UU_ParseSavedSkin( string weaponRef, string value )
+{
+    if ( !( weaponRef in UU_WEAPON_FAMILY_COUNTS ) || value.len() < 1 || value.len() > 2 )
+        return -1
+    for ( int i = 0; i < value.len(); i++ )
+        if ( value[i] < 48 || value[i] > 57 )
+            return -1
+    int skin = value.tointeger()
+    return skin >= 2 && skin < UU_WEAPON_FAMILY_COUNTS[weaponRef] ? skin : -1
+}
+
+int function UU_GetLocalSkin( string weaponRef, int loadoutIndex )
+{
+    if ( loadoutIndex < 0 || loadoutIndex >= UU_SAVED_LOADOUT_LIMIT || !( weaponRef in UU_WEAPON_FAMILY_COUNTS ) )
+        return -1
+    foreach ( string entry in split( GetConVarString( "uu_pilot_skins_" + loadoutIndex ), ";" ) )
+    {
+        array<string> pair = split( entry, "=" )
+        if ( pair.len() == 2 && pair[0] == weaponRef )
+            return UU_ParseSavedSkin( weaponRef, pair[1] )
+    }
+    return -1
+}
+
+void function UU_SetLocalSkin( string weaponRef, int loadoutIndex, int skinIndex )
+{
+    if ( loadoutIndex < 0 || loadoutIndex >= UU_SAVED_LOADOUT_LIMIT || !( weaponRef in UU_WEAPON_FAMILY_COUNTS ) )
+    {
+        printt( "[UU_SELECT] Rejected", "slot=" + loadoutIndex, "weapon=" + weaponRef, "skin=" + skinIndex )
+        return
+    }
+    string cvar = "uu_pilot_skins_" + loadoutIndex
+    string updated = ""
+    foreach ( string entry in split( GetConVarString( cvar ), ";" ) )
+    {
+        array<string> pair = split( entry, "=" )
+        if ( pair.len() != 2 || pair[0] == weaponRef )
+            continue
+        int saved = UU_ParseSavedSkin( pair[0], pair[1] )
+        if ( saved >= 2 )
+            updated += pair[0] + "=" + saved + ";"
+    }
+    if ( skinIndex >= 2 && skinIndex < UU_WEAPON_FAMILY_COUNTS[weaponRef] )
+        updated += weaponRef + "=" + skinIndex + ";"
+    SetConVarString( cvar, updated )
+    printt( "[UU_SELECT] Saved", "slot=" + loadoutIndex, "weapon=" + weaponRef, "requested=" + skinIndex,
+        "stored=" + UU_GetLocalSkin( weaponRef, loadoutIndex ) )
+}
+
+#if UI
+// The camo menu calls this at the actual selection point, before submitting pdata.
+// Preview focus must never call this helper.
+void function UU_RecordPilotSkinSelection( int loadoutIndex, string camoProperty, int skinIndex )
+{
+    if ( loadoutIndex < 0 || loadoutIndex >= GetAllCachedPilotLoadouts().len() )
+        return
+    PilotLoadoutDef loadout = GetCachedPilotLoadout( loadoutIndex )
+    string weaponRef = ""
+    if ( camoProperty == "primaryCamoIndex" )
+        weaponRef = loadout.primary
+    else if ( camoProperty == "secondaryCamoIndex" )
+        weaponRef = loadout.secondary
+    else if ( camoProperty == "weapon3CamoIndex" )
+        weaponRef = loadout.weapon3
+    if ( weaponRef != "" )
+        UU_SetLocalSkin( weaponRef, loadoutIndex, skinIndex )
+}
+#endif
+
+#if CLIENT
+struct UUResolvedLoadout
+{
+    int index = -1
+    string reason = "not_resolved"
+    PilotLoadoutDef& active
+    string failureDetails = ""
+}
+
+struct
+{
+    bool workerStarted = false
+    entity lastPlayer = null
+    entity lastWeapon = null
+    float nextResolve = 0.0
+    UUResolvedLoadout& resolved
+    string lastDiagnostic = ""
+    string lastError = ""
+    float nextErrorLog = 0.0
+    string lastResolutionFailure = ""
+} file
+
+string function UU_NormalizeOptionalValue( string value )
+{
+    string sentinel = value.tolower()
+    return sentinel == "" || sentinel == "null" || sentinel == "none" ? "" : value
+}
+
+array<string> function UU_NormalizeModSet( array<string> values )
+{
+    array<string> result
+    foreach ( string value in values )
+    {
+        string normalized = UU_NormalizeOptionalValue( value )
+        if ( normalized != "" && !result.contains( normalized ) )
+            result.append( normalized )
+    }
+    return result
+}
+
+bool function UU_SameModSet( array<string> a, array<string> b )
+{
+    array<string> left = UU_NormalizeModSet( a )
+    array<string> right = UU_NormalizeModSet( b )
+    if ( left.len() != right.len() )
+        return false
+    foreach ( string value in left )
+        if ( !right.contains( value ) )
+            return false
+    return true
+}
+
+bool function UU_SameWeaponConfiguration( PilotLoadoutDef a, PilotLoadoutDef b )
+{
+    return UU_NormalizeOptionalValue( a.primary ) == UU_NormalizeOptionalValue( b.primary )
+        && UU_NormalizeOptionalValue( a.primaryAttachment ) == UU_NormalizeOptionalValue( b.primaryAttachment )
+        && UU_SameModSet( [a.primaryMod1, a.primaryMod2, a.primaryMod3], [b.primaryMod1, b.primaryMod2, b.primaryMod3] )
+        && UU_NormalizeOptionalValue( a.secondary ) == UU_NormalizeOptionalValue( b.secondary )
+        && UU_SameModSet( [a.secondaryMod1, a.secondaryMod2, a.secondaryMod3], [b.secondaryMod1, b.secondaryMod2, b.secondaryMod3] )
+        && UU_NormalizeOptionalValue( a.weapon3 ) == UU_NormalizeOptionalValue( b.weapon3 )
+        && UU_SameModSet( [a.weapon3Mod1, a.weapon3Mod2, a.weapon3Mod3], [b.weapon3Mod1, b.weapon3Mod2, b.weapon3Mod3] )
+}
+
+bool function UU_SameLoadout( PilotLoadoutDef a, PilotLoadoutDef b )
+{
+    // Cosmetic values may be rejected by the server. They are never identity
+    // fields. Keep names and pilot equipment only for the stronger comparison.
+    return UU_SameWeaponConfiguration( a, b )
+        && a.name == b.name
+        && UU_NormalizeOptionalValue( a.suit ) == UU_NormalizeOptionalValue( b.suit )
+        && UU_NormalizeOptionalValue( a.race ) == UU_NormalizeOptionalValue( b.race )
+        && UU_NormalizeOptionalValue( a.execution ) == UU_NormalizeOptionalValue( b.execution )
+        && UU_NormalizeOptionalValue( a.ordnance ) == UU_NormalizeOptionalValue( b.ordnance )
+        && UU_NormalizeOptionalValue( a.passive1 ) == UU_NormalizeOptionalValue( b.passive1 )
+        && UU_NormalizeOptionalValue( a.passive2 ) == UU_NormalizeOptionalValue( b.passive2 )
+}
+
+string function UU_ModDescription( array<string> values )
+{
+    string result = ""
+    foreach ( string value in values )
+        result += "[" + value + "]"
+    return result
+}
+
+string function UU_WeaponConfigurationDescription( PilotLoadoutDef loadout, bool normalize )
+{
+    string primary = loadout.primary
+    string attachment = loadout.primaryAttachment
+    string secondary = loadout.secondary
+    string weapon3 = loadout.weapon3
+    array<string> primaryMods = [loadout.primaryMod1, loadout.primaryMod2, loadout.primaryMod3]
+    array<string> secondaryMods = [loadout.secondaryMod1, loadout.secondaryMod2, loadout.secondaryMod3]
+    array<string> thirdMods = [loadout.weapon3Mod1, loadout.weapon3Mod2, loadout.weapon3Mod3]
+    if ( normalize )
+    {
+        primary = UU_NormalizeOptionalValue( primary )
+        attachment = UU_NormalizeOptionalValue( attachment )
+        secondary = UU_NormalizeOptionalValue( secondary )
+        weapon3 = UU_NormalizeOptionalValue( weapon3 )
+        primaryMods = UU_NormalizeModSet( primaryMods )
+        secondaryMods = UU_NormalizeModSet( secondaryMods )
+        thirdMods = UU_NormalizeModSet( thirdMods )
+    }
+    return "primary=[" + primary + "] attachment=[" + attachment + "] mods=" + UU_ModDescription( primaryMods )
+        + " secondary=[" + secondary + "] mods=" + UU_ModDescription( secondaryMods )
+        + " weapon3=[" + weapon3 + "] mods=" + UU_ModDescription( thirdMods )
+}
+
+bool function UU_LoadoutContainsWeapon( PilotLoadoutDef loadout, string weaponRef )
+{
+    return weaponRef != "" && ( loadout.primary == weaponRef || loadout.secondary == weaponRef || loadout.weapon3 == weaponRef )
+}
+
+string function UU_DescribeResolutionFailure( entity player, PilotLoadoutDef active, string weaponRef, int spawnIndex, int count )
+{
+    string details = "[UU_RESOLVE] held=" + weaponRef + " spawn=" + spawnIndex
+        + " initialized=" + player.GetPersistentVarAsInt( "initializedVersion" ) + "/" + PERSISTENCE_INIT_VERSION
+        + " candidates=" + count + "\n[UU_RESOLVE] active raw " + UU_WeaponConfigurationDescription( active, false )
+        + "\n[UU_RESOLVE] active normalized " + UU_WeaponConfigurationDescription( active, true )
+    int shown = 0
+    for ( int i = 0; i < count; i++ )
+    {
+        PilotLoadoutDef candidate = GetPilotLoadoutFromPersistentData( player, i )
+        // Include the spawn candidate and a bounded sample of slots that could
+        // contain this gun or already have its local skin selection saved.
+        if ( i != spawnIndex && !( shown < 4 && ( UU_LoadoutContainsWeapon( candidate, weaponRef ) || UU_GetLocalSkin( weaponRef, i ) >= 2 ) ) )
+            continue
+        details += "\n[UU_RESOLVE] slot=" + i + " saved=" + UU_GetLocalSkin( weaponRef, i )
+            + " pdata raw " + UU_WeaponConfigurationDescription( candidate, false )
+            + "\n[UU_RESOLVE] slot=" + i + " pdata normalized " + UU_WeaponConfigurationDescription( candidate, true )
+        if ( i < GetAllCachedPilotLoadouts().len() )
+            details += "\n[UU_RESOLVE] slot=" + i + " cached raw " + UU_WeaponConfigurationDescription( GetCachedPilotLoadout( i ), false )
+        shown++
+    }
+    return details
+}
+
+UUResolvedLoadout function UU_ResolveMatchLoadout( entity player, string weaponRef )
+{
+    UUResolvedLoadout result
+    result.active = GetActivePilotLoadout( player )
+    // CLIENT's shared cache is populated asynchronously. Read current persistent
+    // slots directly instead of depending on that cache's initialization gate.
+    int count = PersistenceGetArrayCount( "pilotLoadouts" )
+    if ( count > UU_SAVED_LOADOUT_LIMIT )
+        count = UU_SAVED_LOADOUT_LIMIT
+    int spawnIndex = -1
+    try
+    {
+        spawnIndex = GetPersistentSpawnLoadoutIndex( player, "pilot" )
+    }
+    catch ( error )
+    {
+        // A missing spawn-index value must not prevent a unique equipment match.
+    }
+    int fullMatches = 0
+    int fullIndex = -1
+    int weaponMatches = 0
+    int weaponIndex = -1
+    bool spawnFullMatch = false
+    bool spawnWeaponMatch = false
+    for ( int i = 0; i < count; i++ )
+    {
+        PilotLoadoutDef candidate = GetPilotLoadoutFromPersistentData( player, i )
+        if ( !UU_SameWeaponConfiguration( result.active, candidate ) )
+            continue
+        weaponMatches++
+        weaponIndex = i
+        if ( i == spawnIndex )
+            spawnWeaponMatch = true
+        if ( UU_SameLoadout( result.active, candidate ) )
+        {
+            fullMatches++
+            fullIndex = i
+            if ( i == spawnIndex )
+                spawnFullMatch = true
+        }
+    }
+
+    // Search all strong matches first: a queued next-spawn slot may have the
+    // same guns but different pilot equipment from the currently active slot.
+    if ( fullMatches == 1 )
+    {
+        result.index = fullIndex
+        result.reason = "unique_full"
+    }
+    else if ( fullMatches > 1 )
+    {
+        if ( spawnFullMatch )
+        {
+            result.index = spawnIndex
+            result.reason = "persistent_spawn_full"
+        }
+        else
+            result.reason = "ambiguous_full"
+    }
+    else if ( spawnWeaponMatch )
+    {
+        // Editing a name, execution or kit while alive changes the cache before
+        // activePilotLoadout. A verified spawn slot can still identify its guns.
+        result.index = spawnIndex
+        result.reason = "persistent_spawn_weapons"
+    }
+    else if ( weaponMatches == 1 )
+    {
+        result.index = weaponIndex
+        result.reason = "unique_weapons"
+    }
+    else
+        result.reason = weaponMatches == 0 ? "no_equipment_match" : "ambiguous_weapons"
+
+    // An archived UI hint or Northstar custom net-int is not authoritative on
+    // Respawn servers. Do not guess when several saved slots match.
+    if ( result.index < 0 )
+        result.failureDetails = UU_DescribeResolutionFailure( player, result.active, weaponRef, spawnIndex, count )
+    return result
+}
+
+bool function UU_WeaponMatchesLoadout( entity weapon, PilotLoadoutDef active )
+{
+    string ref = weapon.GetWeaponClassName()
+    array<string> expected
+    int slots = 0
+    if ( ref == active.primary )
+    {
+        expected = [ active.primaryAttachment, active.primaryMod1, active.primaryMod2, active.primaryMod3 ]
+        slots++
+    }
+    if ( ref == active.secondary )
+    {
+        expected = [ active.secondaryMod1, active.secondaryMod2, active.secondaryMod3 ]
+        slots++
+    }
+    if ( ref == active.weapon3 )
+    {
+        expected = [ active.weapon3Mod1, active.weapon3Mod2, active.weapon3Mod3 ]
+        slots++
+    }
+    if ( slots != 1 )
+        return false
+    array<string> actual = weapon.GetMods()
+    foreach ( string mod in UU_NormalizeModSet( expected ) )
+        if ( !actual.contains( mod ) )
+            return false
+    return true
+}
+
+string function UU_ModelPath( asset model )
+{
+    string value = string( model )
+    if ( value.len() >= 3 && value.slice( 0, 2 ) == "$\"" && value.slice( value.len() - 1 ) == "\"" )
+        value = value.slice( 2, value.len() - 1 )
+    for ( int i = 0; i < value.len(); i++ )
+        if ( value[i] == 59 || value[i] < 32 )
+            return ""
+    return value.tolower()
+}
+
+void function UU_ClearRenderRequest()
+{
+    if ( GetConVarString( "uu_native_render_request" ) != "" )
+        SetConVarString( "uu_native_render_request", "" )
+}
+
+void function UU_Cosmetics_Init()
+{
+    if ( file.workerStarted )
+        return
+    file.workerStarted = true
+    thread UU_ApplyLocalCosmetics()
+}
+
+void function UU_ApplyLocalCosmetics()
+{
+    OnThreadEnd(
+        function() : ()
+        {
+            file.workerStarted = false
+            try { UU_ClearRenderRequest() } catch ( error ) {}
+        }
+    )
+    printt( "[UU_MATCH] Worker started", GetMapName(), "version=1.4.0" )
+    while ( true )
+    {
+        // The positive wait also runs on every idle and error path.
+        WaitFrame()
+        WaitEndFrame()
+        try
+        {
+            string state = "inactive"
+            string request = ""
+            string weaponRef = ""
+            string vmPath = ""
+            string weaponPath = ""
+            int slot = -1
+            int skin = -1
+            int ready = GetConVarInt( "uu_native_render_ready" )
+            string reason = "not_in_local_pilot_view"
+            entity player = GetLocalClientPlayer()
+            bool eligible = GetMapName() != "mp_lobby" && IsValid( player ) && IsAlive( player )
+                && !player.IsTitan() && GetLocalViewPlayer() == player
+            if ( eligible )
+            {
+                entity weapon = player.GetActiveWeapon()
+                if ( IsValid( weapon ) && weapon.GetWeaponOwner() == player )
+                {
+                    weaponRef = weapon.GetWeaponClassName()
+                    if ( player != file.lastPlayer || weapon != file.lastWeapon || Time() >= file.nextResolve )
+                    {
+                        file.resolved = UU_ResolveMatchLoadout( player, weaponRef )
+                        file.nextResolve = Time() + 0.25
+                        file.lastPlayer = player
+                        file.lastWeapon = weapon
+                    }
+                    slot = file.resolved.index
+                    reason = file.resolved.reason
+                    state = "unresolved_loadout"
+                    if ( slot >= 0 )
+                    {
+                        skin = UU_GetLocalSkin( weaponRef, slot )
+                        state = "no_saved_skin"
+                        if ( skin >= 2 )
+                        {
+                            state = "weapon_not_in_loadout"
+                            if ( UU_WeaponMatchesLoadout( weapon, file.resolved.active ) )
+                            {
+                                state = "renderer_unavailable"
+                                if ( ready == 1 )
+                                {
+                                    state = "viewmodel_unavailable"
+                                    entity viewmodel = player.GetViewModelEntity()
+                                    if ( IsValid( viewmodel ) )
+                                    {
+                                        vmPath = UU_ModelPath( viewmodel.GetModelName() )
+                                        weaponPath = UU_ModelPath( weapon.GetModelName() )
+                                        state = "invalid_model_path"
+                                        if ( vmPath != "" && weaponPath != "" )
+                                        {
+                                            request = vmPath + ";" + skin + ";" + viewmodel.GetSkin() + ";" + viewmodel.GetCamo()
+                                                + ";" + weaponPath + ";" + weapon.GetSkin() + ";" + weapon.GetCamo()
+                                            state = "request_active"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                file.lastPlayer = null
+                file.lastWeapon = null
+                file.nextResolve = 0.0
+            }
+            if ( GetConVarString( "uu_native_render_request" ) != request )
+                SetConVarString( "uu_native_render_request", request )
+            string diagnostic = "state=" + state + " slot=" + slot + " via=" + reason
+                + " weapon=" + weaponRef + " skin=" + skin + " ready=" + ready
+                + " native=" + GetConVarString( "uu_native_render_status" )
+            if ( diagnostic != file.lastDiagnostic )
+            {
+                printt( "[UU_MATCH]", diagnostic )
+                if ( state == "request_active" )
+                    printt( "[UU_REQUEST]", "slot=" + slot, "skin=" + skin, "viewmodel=" + vmPath, "weapon=" + weaponPath )
+                file.lastDiagnostic = diagnostic
+            }
+            if ( state == "unresolved_loadout" && file.resolved.failureDetails != file.lastResolutionFailure )
+            {
+                printl( file.resolved.failureDetails )
+                file.lastResolutionFailure = file.resolved.failureDetails
+            }
+            else if ( state != "unresolved_loadout" )
+                file.lastResolutionFailure = ""
+            file.lastError = ""
+        }
+        catch ( error )
+        {
+            try { UU_ClearRenderRequest() } catch ( clearError ) {}
+            string message = string( error )
+            if ( message != file.lastError || Time() >= file.nextErrorLog )
+            {
+                printt( "[UU_MATCH] Script request paused", message )
+                file.lastError = message
+                file.nextErrorLog = Time() + 5.0
+            }
+        }
+    }
+}
+#endif

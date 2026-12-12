@@ -1,3 +1,6 @@
-# Preserve the exact source bytes used for the shipped renderer.
-unified_render.cpp -text
-test_host.cpp -text
+* text=auto
+*.cpp -text
+*.inc -text
+*.nut -text
+*.gnut -text
+*.png binary
