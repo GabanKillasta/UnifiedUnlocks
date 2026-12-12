@@ -1,6 +1,6 @@
 {
   "Name": "Local.UnifiedUnlocks",
-  "Version": "1.6.0",
+  "Version": "1.6.1",
   "LoadPriority": 1,
   "Description": "Restored hidden Elite skins, item unlocks and previews, with one shared renderer for the optional Apex add-on.",
   "RequiredOnClient": false,

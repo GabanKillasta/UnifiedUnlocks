@@ -1,11 +1,11 @@
 {
   "package": "UnifiedUnlocks",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "bytes": 120,
-      "sha256": "64e50a264839b462b395a007a710d3da41a7fae480fb1349a0bef020aed97b04"
+      "bytes": 252,
+      "sha256": "272c1fbcdcfb25bf6fffb8066fb505175d1bd1077eeb2bd607dd23ca47078873"
     },
     {
       "path": "icon.png",
@@ -30,7 +30,7 @@
     {
       "path": "manifest.json",
       "bytes": 365,
-      "sha256": "0e83a8d333b4b9b2c4bc96dc494c5af269fb371c97a2acb1303883b7919bd4b4"
+      "sha256": "a054cbc514e84abfd97de4bc0f4eb9f38b00dd1eae4c55ecba12349e1df164dd"
     },
     {
       "path": "mod/scripts/vscripts/_items.nut",
@@ -55,7 +55,7 @@
     {
       "path": "mod.json",
       "bytes": 4487,
-      "sha256": "d6a0ff97526e4dcbbc432d1458c9264bce62fac8535570b0a77a8eccb9b5d9d4"
+      "sha256": "2883c526a7f21f0f560f2566f0b6c0ab99d94a083ff3a9ac048e220ac38acde8"
     },
     {
       "path": "paks/apx_camo_icons.rpak",

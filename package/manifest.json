@@ -1,10 +1,10 @@
 {
   "name": "UnifiedUnlocks",
-  "version_number": "1.6.0",
+  "version_number": "1.6.1",
   "website_url": "https://github.com/GabanKillasta/UnifiedUnlocks",
   "description": "Restored hidden Elite skins, item unlocks and previews, with one shared renderer for the optional Apex add-on.",
   "dependencies": [
     "r2ion-Ion-1.31.900008",
-    "Gaban_killasta-Large_Profile_Config_Fix-1.0.0"
+    "Gaban_killasta-Large_Profile_Config_Fix-1.0.1"
   ]
 }
