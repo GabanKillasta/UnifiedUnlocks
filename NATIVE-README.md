@@ -4,20 +4,20 @@ This shared renderer preserves UnifiedUnlocks hidden skins and presents all 452
 patterns in the audited local collection. It uses one frame-stage hook. Install
 one renderer DLL together with the matching full-catalog assets and scripts.
 
-Saved selections and requests use logical IDs **200â€“651**. The first 64 retain
-their direct engine rows **200â€“263**. The remaining 388 use private rows;
+Saved selections and requests use logical IDs **200–651**. The first 64 retain
+their direct engine rows **200–263**. The remaining 388 use private rows;
 logical IDs are translated before any entity or preview receives a camo index.
 The engine config contains **276 rows**, retaining every stock row and staying
 within the existing engine limit.
 
 | Private row | Scope |
 | --- | --- |
-| 264â€“266 | Lobby pilot primary, secondary, third weapon |
+| 264–266 | Lobby pilot primary, secondary, third weapon |
 | 267 | Lobby pilot body |
-| 268â€“269 | Lobby Titan body and weapon |
+| 268–269 | Lobby Titan body and weapon |
 | 270 | Match weapon and viewmodel pair |
-| 271â€“273 | Local body, first-person proxy, owned Titan |
-| 274â€“275 | Reserved |
+| 271–273 | Local body, first-person proxy, owned Titan |
+| 274–275 | Reserved |
 
 Only these twelve named private rows can be temporarily remapped. A mapping
 requires the exact cached RSON, ordered stock/direct/private row identities,
@@ -54,7 +54,7 @@ physical row to the engine. Lobby mapping runs even without a local player.
 `uu_apex_assets_ready` remains 0 until all 452 textures, the 276-row config, and
 all twelve private placeholders are verified.
 
-`build.cmd` uses MSVC `/W4 /WX`, builds the DLL and runs **163 self-tests**.
+`build.cmd` uses MSVC `/W4 /WX`, builds the DLL and runs **167 self-tests**.
 `verify_retail_abi.py` checks the pinned retail binaries without loading them.
 `research/bank-lifetime-evidence.json` and `resident-assets-disasm.json` record
 the pointer, draw-consumer, asset-publication and unload evidence. Generated
@@ -86,8 +86,14 @@ native phase. Its cache is discarded before and after the original engine
 callback, and does not retain memory protection results across frames. These
 checks remain snapshots rather than lifetime pins.
 
-`benchmark.cmd` measures the production validation routines on local fixtures
-without loading or attaching to the game. `research/performance-benchmark.json`
-records actual kernel query counts and equal residency-read counts before and
-after batching. The fixture result does not establish a game FPS improvement.
-The renderer also prints cumulative validation counters every ten seconds.
+## Renderer 1.2.2
+
+The renderer checks each selected texture immediately before binding it.
+It checks ownership again after the engine callback and verifies the original
+texture before restoration. A readiness change is published immediately.
+Unchanged readiness flags are refreshed every 250 ms and on VM resets.
+
+The UU_RENDER log reports renderPerFrame and tickPerFrame in microseconds
+per rendered frame. peakStage and peakTick are the longest individual samples
+in the reporting interval. These timings exclude the original engine callback,
+script VM and GPU. They do not measure overall game frame time.

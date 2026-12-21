@@ -97,12 +97,29 @@ struct PerfCounters {
     std::atomic<uint64_t> queries{0}, queryHits{0}, accessChecks{0}, pakCalls{0}, pakChecks{0}, residentChecks{0}, catalogScans{0}, schemaScans{0};
 };
 PerfCounters g_perf;
+// Time the plugin only. The original engine callback is outside both samples.
+struct TimeSamples {
+    std::atomic<uint64_t> ticks{0}, peak{0};
+    void Add(uint64_t elapsed) {
+        ticks.fetch_add(elapsed, std::memory_order_relaxed);
+        auto previous = peak.load(std::memory_order_relaxed);
+        while (previous < elapsed && !peak.compare_exchange_weak(previous, elapsed, std::memory_order_relaxed)) {}
+    }
+};
+TimeSamples g_renderTime, g_tickTime;
+uint64_t ClockTicks() {
+    LARGE_INTEGER value{};
+    QueryPerformanceCounter(&value);
+    return value.QuadPart;
+}
 struct ValidationBatch;
 thread_local ValidationBatch* g_validationBatch = nullptr;
 struct ValidationBatch {
     ValidationBatch* previous = g_validationBatch;
-    std::array<MEMORY_BASIC_INFORMATION, 48> regions{};
+    // Only indices below regionCount are read. Avoid clearing 2 KB per stage.
+    std::array<MEMORY_BASIC_INFORMATION, 48> regions;
     size_t regionCount = 0;
+    void* checkedFind = nullptr;
     bool pakChecked = false, pakGood = false;
     void* pakGlobals = nullptr;
     void* pakFind = nullptr;
@@ -234,7 +251,14 @@ bool HashMatches(HMODULE module, const char* expected) {
 unsigned char* Variable(const char* name) {
     using Find = void* (*)(void*, const char*);
     const auto find = Virtual<Find>(g_cvar, 15);
-    if (!find || !InModule(reinterpret_cast<void*>(find), g_vars)) return nullptr;
+    if (!find) return nullptr;
+    // Re-read the vtable and look up each name. Only reuse the module check
+    // for the very same function during this one validation phase.
+    auto address = reinterpret_cast<void*>(find);
+    if (!g_validationBatch || g_validationBatch->checkedFind != address) {
+        if (!InModule(address, g_vars)) return nullptr;
+        if (g_validationBatch) g_validationBatch->checkedFind = address;
+    }
     auto var = static_cast<unsigned char*>(find(g_cvar, name));
     if (!Accessible(var, 0x60)) return nullptr;
     char actual[128]{};
@@ -269,6 +293,20 @@ bool PublishBoolean(const char* name, bool ready) {
     return true;
 }
 bool PublishReady(bool ready) { return PublishBoolean("uu_native_render_ready", ready); }
+// Publish changes immediately. Recheck stable values periodically to repair
+// external cvar resets. Never cache a pointer or a failed publication.
+struct ReadyFlag {
+    bool sent = false, value = false;
+    ULONGLONG next = 0;
+    bool Due(bool desired, ULONGLONG now) const { return !sent || value != desired || now >= next; }
+    void Update(const char* name, bool desired, ULONGLONG now) {
+        if (!Due(desired, now)) return;
+        sent = PublishBoolean(name, desired);
+        value = desired;
+        next = now + 250;
+    }
+};
+ReadyFlag g_renderFlag, g_assetFlag;
 
 void Normalize(char* path) {
     const size_t length = strlen(path);
@@ -495,7 +533,7 @@ bool ApplyVerifiedPair(unsigned char* view, unsigned char* weapon, const Request
 }
 bool ApplyPair(unsigned char* view, unsigned char* weapon, const Request& request) {
     if (request.presentation == Presentation::Skin) return ApplyVerifiedPair(view, weapon, request);
-    if (!CamoConfigured(request.logicalCamo)) return false;
+    if (!g_catalogReady) { Reason(State::CamoConfiguration, "Apex catalog is not ready"); return false; }
     Request resolved = request;
     resolved.camo = PhysicalCamo(request.logicalCamo, BankRole::MatchWeapon);
     if (!ValidatePair(view, weapon, resolved) || !BindLogicalCamo(request.logicalCamo, BankRole::MatchWeapon)) return false;
@@ -524,7 +562,7 @@ bool ApplyVerifiedBody(unsigned char* entity, const BodyRequest& request, Saved&
     return ValidateBody(entity, request, saved, verified, label) && CommitBody(entity, request, saved);
 }
 bool ApplyBody(unsigned char* entity, const BodyRequest& request, Saved& saved, Verified& verified, const char* label) {
-    if (!CamoConfigured(request.camo)) return false;
+    if (!g_catalogReady) { Reason(State::CamoConfiguration, "Apex catalog is not ready"); return false; }
     const BankRole role = BodyRole(saved);
     BodyRequest resolved = request;
     resolved.renderCamo = PhysicalCamo(request.camo, role);
@@ -573,8 +611,8 @@ void Restore() {
     RestoreOne(g_savedTitan.entity ? OwnedTitan(player) : nullptr, g_savedTitan);
     RestoreOne(g_savedProxy.entity ? FirstPersonProxy(player) : nullptr, g_savedProxy);
     RestoreOne(player, g_savedBody);
-    RestoreOne(player && g_viewModel ? g_viewModel(player) : nullptr, g_savedView);
-    RestoreOne(player && g_weapon ? g_weapon(player) : nullptr, g_savedWeapon);
+    if (g_savedView.entity) RestoreOne(player && g_viewModel ? g_viewModel(player) : nullptr, g_savedView);
+    if (g_savedWeapon.entity) RestoreOne(player && g_weapon ? g_weapon(player) : nullptr, g_savedWeapon);
 }
 void Reapply(unsigned char* current, const Saved& saved) {
     if (SameEntity(current, saved)) {
@@ -587,6 +625,7 @@ bool OwnHook() { return g_slot && Accessible(g_slot, sizeof(void*)) && *g_slot =
 
 void Frame(void* object, int stage) {
     ++g_active;
+    const auto begin = ClockTicks();
     {
         RenderGuard lock;
         ValidationBatch validation;
@@ -617,7 +656,9 @@ void Frame(void* object, int stage) {
             } else Reason(State::WaitingPlayer, "waiting for the local first-person player");
         }
     }
+    const auto beforeEngine = ClockTicks();
     g_original(object, stage);
+    const auto afterEngine = ClockTicks();
     {
         RenderGuard lock;
         ValidationBatch validation;
@@ -627,9 +668,11 @@ void Frame(void* object, int stage) {
         if (!g_enabled.load()) { Restore(); RestoreBanks(); }
         else if (stage == kRenderStart) {
             if (!BanksStillOwned()) { Restore(); RestoreBanks(); g_catalogReady = false; }
-            auto player = g_local(0);
+            const bool saved = g_savedView.entity || g_savedWeapon.entity || g_savedBody.entity || g_savedProxy.entity || g_savedTitan.entity;
+            auto player = saved ? g_local(0) : nullptr;
             if (player) {
-                Reapply(g_viewModel(player), g_savedView); Reapply(g_weapon(player), g_savedWeapon);
+                if (g_savedView.entity) Reapply(g_viewModel(player), g_savedView);
+                if (g_savedWeapon.entity) Reapply(g_weapon(player), g_savedWeapon);
                 Reapply(player, g_savedBody);
                 if (g_savedProxy.entity) Reapply(FirstPersonProxy(player), g_savedProxy);
                 if (g_savedTitan.entity) Reapply(OwnedTitan(player), g_savedTitan);
@@ -637,6 +680,7 @@ void Frame(void* object, int stage) {
         }
         if (stage == kRenderEnd) { Restore(); RestoreBanks(); }
     }
+    g_renderTime.Add((beforeEngine - begin) + (ClockTicks() - afterEngine));
     --g_active;
 }
 
@@ -689,11 +733,12 @@ bool Attach() {
     }
     g_slot = slot; g_enabled = true; PublishReady(true);
     Reason(State::EmptyRequest, "renderer attached; waiting for a selected skin or camo request");
-    Log("Render 1.2.1 full Apex prototype attached; scoped validation cache, 452 logical patterns, private banks, and retail ABI.");
+    Log("Render 1.2.2 full Apex performance build attached; scoped validation cache, 452 logical patterns, private banks, and retail ABI.");
     return true;
 }
 
 void Tick() {
+    const auto begin = ClockTicks();
     const ULONGLONG now = GetTickCount64();
     if (!g_slot && !g_disabled && now - g_lastAttempt >= 500) { g_lastAttempt = now; Attach(); }
     if (g_slot && !OwnHook()) {
@@ -712,16 +757,18 @@ void Tick() {
             SetString("uu_native_render_titan_request", "");
             for (const char* name : kPreviewVariables) SetString(name, "-1");
             g_published[0] = 0;
+            g_renderFlag = {}; g_assetFlag = {};
         }
     }
     // Reassert a truthful handshake after convar/VM reloads; setters keep the
     // integer, float, and visible string value consistent.
-    PublishReady(g_enabled.load() && OwnHook());
+    g_renderFlag.Update("uu_native_render_ready", g_enabled.load() && !g_lostHook && g_slot, now);
     RefreshApexAvailability(now);
     const Status status = ReadStatus();
     if (strcmp(g_published, status.text)) {
         if (SetString("uu_native_render_status", status.text)) strcpy_s(g_published, status.text);
     }
+    g_tickTime.Add(ClockTicks() - begin);
     if (now - g_lastReport >= 10000) {
         g_lastReport = now;
         char message[640]{};
@@ -734,6 +781,20 @@ void Tick() {
             g_perf.queries.load(), g_perf.queryHits.load(), g_perf.pakCalls.load(), g_perf.pakChecks.load(),
             g_perf.residentChecks.load(), g_perf.catalogScans.load(), g_perf.schemaScans.load());
         Log(perf);
+        static uint64_t previousFrames = 0;
+        const auto frames = g_frames.load();
+        const auto delta = frames - previousFrames;
+        previousFrames = frames;
+        LARGE_INTEGER freq{};
+        QueryPerformanceFrequency(&freq);
+        const double us = 1000000.0 / double(freq.QuadPart);
+        const auto render = g_renderTime.ticks.exchange(0), tick = g_tickTime.ticks.exchange(0);
+        const auto peakRender = g_renderTime.peak.exchange(0), peakTick = g_tickTime.peak.exchange(0);
+        if (delta) {
+            sprintf_s(perf, "native CPU elapsed us: frames=%llu renderPerFrame=%.2f tickPerFrame=%.2f peakStage=%.2f peakTick=%.2f",
+                delta, us * double(render) / double(delta), us * double(tick) / double(delta), us * double(peakRender), us * double(peakTick));
+            Log(perf);
+        }
     }
 }
 bool Stop() {
@@ -770,7 +831,7 @@ bool Stop() {
 class Identity final : public Id {
     const char* GetString(PluginString value) override {
         switch (value) {
-        case PluginString::Name: return "Unified Unlocks Render 1.2.1 full Apex prototype";
+        case PluginString::Name: return "Unified Unlocks Render 1.2.2 full Apex performance build";
         case PluginString::LogName: return "UU_RENDER";
         case PluginString::Dependency: return "UU_RENDER";
         } return "";
@@ -781,7 +842,7 @@ class Lifecycle final : public Callbacks {
     void Init(HMODULE module, const PluginData*, bool) override {
         auto factory = reinterpret_cast<Factory>(GetProcAddress(module, "CreateInterface"));
         g_sys = factory ? static_cast<Sys*>(factory("NSSys001", nullptr)) : nullptr;
-        Log("Render 1.2.1 full Apex prototype loaded; waiting for verified retail modules and mod convars.");
+        Log("Render 1.2.2 full Apex performance build loaded; waiting for verified retail modules and mod convars.");
     }
     void Finalize() override {}
     bool Unload() override { return Stop(); }

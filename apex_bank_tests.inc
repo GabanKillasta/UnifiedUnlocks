@@ -1,4 +1,11 @@
 // Included inside SelfTest; these fixtures never access an installed process.
+ReadyFlag flag;
+CHECK(flag.Due(false, 0), "initial readiness is always published");
+flag.sent = true; flag.value = true; flag.next = 1250;
+CHECK(!flag.Due(true, 1249) && flag.Due(true, 1250), "stable readiness rechecks at the deadline");
+CHECK(flag.Due(false, 1001), "lost readiness is published immediately");
+flag.sent = false;
+CHECK(flag.Due(true, 1002), "failed readiness publication is retried immediately");
 CHECK(ParseRequest("camo;models/weapons/x/ptpov_x.mdl;651;0;4;models/weapons/x/w_x.mdl;0;4", titanWeapon) && titanWeapon.logicalCamo == 651,
     "last full-catalog logical ID is accepted");
 CHECK(PhysicalCamo(263, BankRole::MatchBody) == 263 && PhysicalCamo(264, BankRole::MatchWeapon) == 270 &&

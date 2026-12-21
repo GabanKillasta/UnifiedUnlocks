@@ -6,6 +6,10 @@ Built and checked with **Ion 1.31.15 Patch 1**. The Thunderstore Ion dependency 
 
 Install through a mod manager. For manual installation, extract this ZIP into its own folder under `Titanfall2/R2Northstar/packages/`, then fully restart Ion. Do not use live mod reloads for these native packages.
 
+## Performance update
+
+Version 1.6.3 includes [renderer 1.2.2 and its source](https://github.com/GabanKillasta/UnifiedUnlocks/tree/v1.6.3). It reduces duplicate texture checks and adds timing measurements to the Ion log. Look for UU_RENDER after playing a match. Actual FPS gains will vary by setup and have not been measured in game.
+
 ## Compatibility
 
 Keep one UnifiedUnlocks installation. Remove the old combined `Gaban-UnifiedUnlocks-ApexTest` package before installing this split release. Install `Apex_Camos` separately to add its patterns. The base owns the single rendering DLL and shared preview atlas; the add-on supplies the Apex menus and textures.

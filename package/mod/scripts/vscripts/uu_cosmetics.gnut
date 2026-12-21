@@ -56,17 +56,29 @@ int function UU_ParseSavedSkin( string weaponRef, string value )
     return skin >= 2 && skin < UU_WEAPON_FAMILY_COUNTS[weaponRef] ? skin : -1
 }
 
+table<string, string> UU_LAST_ARCHIVE = {}
+table<string, int> UU_LAST_CHOICE = {}
+
 int function UU_GetLocalSkin( string weaponRef, int loadoutIndex )
 {
     if ( loadoutIndex < 0 || loadoutIndex >= UU_SAVED_LOADOUT_LIMIT || !( weaponRef in UU_WEAPON_FAMILY_COUNTS ) )
         return -1
-    foreach ( string entry in split( GetConVarString( "uu_pilot_skins_" + loadoutIndex ), ";" ) )
+    string savedText = GetConVarString( "uu_pilot_skins_" + loadoutIndex )
+    if ( weaponRef in UU_LAST_ARCHIVE && UU_LAST_ARCHIVE[weaponRef] == savedText )
+        return UU_LAST_CHOICE[weaponRef]
+    int result = -1
+    foreach ( string entry in split( savedText, ";" ) )
     {
         array<string> pair = split( entry, "=" )
         if ( pair.len() == 2 && pair[0] == weaponRef )
-            return UU_ParseSavedSkin( weaponRef, pair[1] )
+        {
+            result = UU_ParseSavedSkin( weaponRef, pair[1] )
+            break
+        }
     }
-    return -1
+    UU_LAST_CHOICE[weaponRef] <- result
+    UU_LAST_ARCHIVE[weaponRef] <- savedText
+    return result
 }
 
 void function UU_SetLocalSkin( string weaponRef, int loadoutIndex, int skinIndex )
@@ -177,12 +189,11 @@ bool function UU_SameWeaponConfiguration( PilotLoadoutDef a, PilotLoadoutDef b )
         && UU_SameModSet( [a.weapon3Mod1, a.weapon3Mod2, a.weapon3Mod3], [b.weapon3Mod1, b.weapon3Mod2, b.weapon3Mod3] )
 }
 
-bool function UU_SameLoadout( PilotLoadoutDef a, PilotLoadoutDef b )
+bool function UU_SamePilotEquipment( PilotLoadoutDef a, PilotLoadoutDef b )
 {
     // Cosmetic values may be rejected by the server. They are never identity
     // fields. Keep names and pilot equipment only for the stronger comparison.
-    return UU_SameWeaponConfiguration( a, b )
-        && a.name == b.name
+    return a.name == b.name
         && UU_NormalizeOptionalValue( a.suit ) == UU_NormalizeOptionalValue( b.suit )
         && UU_NormalizeOptionalValue( a.race ) == UU_NormalizeOptionalValue( b.race )
         && UU_NormalizeOptionalValue( a.execution ) == UU_NormalizeOptionalValue( b.execution )
@@ -276,8 +287,17 @@ UUResolvedLoadout function UU_ResolveMatchLoadout( entity player, string weaponR
     int weaponIndex = -1
     bool spawnFullMatch = false
     bool spawnWeaponMatch = false
+    // These are the same three fields that PopulatePilotLoadoutFromPersistentData
+    // reads. Discard obvious mismatches before constructing a full loadout.
+    string primaryRef = UU_NormalizeOptionalValue( result.active.primary )
+    string secondaryRef = UU_NormalizeOptionalValue( result.active.secondary )
+    string thirdRef = UU_NormalizeOptionalValue( result.active.weapon3 )
     for ( int i = 0; i < count; i++ )
     {
+        if ( primaryRef != UU_NormalizeOptionalValue( GetValidatedPersistentLoadoutValue( player, "pilot", i, "primary" ) )
+            || secondaryRef != UU_NormalizeOptionalValue( GetValidatedPersistentLoadoutValue( player, "pilot", i, "secondary" ) )
+            || thirdRef != UU_NormalizeOptionalValue( GetValidatedPersistentLoadoutValue( player, "pilot", i, "weapon3" ) ) )
+            continue
         PilotLoadoutDef candidate = GetPilotLoadoutFromPersistentData( player, i )
         if ( !UU_SameWeaponConfiguration( result.active, candidate ) )
             continue
@@ -285,7 +305,7 @@ UUResolvedLoadout function UU_ResolveMatchLoadout( entity player, string weaponR
         weaponIndex = i
         if ( i == spawnIndex )
             spawnWeaponMatch = true
-        if ( UU_SameLoadout( result.active, candidate ) )
+        if ( UU_SamePilotEquipment( result.active, candidate ) )
         {
             fullMatches++
             fullIndex = i
@@ -328,7 +348,7 @@ UUResolvedLoadout function UU_ResolveMatchLoadout( entity player, string weaponR
 
     // An archived UI hint or Northstar custom net-int is not authoritative on
     // Respawn servers. Do not guess when several saved slots match.
-    if ( result.index < 0 )
+    if ( result.index < 0 && weaponRef != "" )
         result.failureDetails = UU_DescribeResolutionFailure( player, result.active, weaponRef, spawnIndex, count )
     return result
 }
@@ -362,15 +382,23 @@ bool function UU_WeaponMatchesLoadout( entity weapon, PilotLoadoutDef active )
     return true
 }
 
+table<string, string> UU_MODEL_PATHS = {}
+
 string function UU_ModelPath( asset model )
 {
-    string value = string( model )
+    string rawPath = string( model )
+    if ( rawPath in UU_MODEL_PATHS )
+        return UU_MODEL_PATHS[rawPath]
+    string value = rawPath
     if ( value.len() >= 3 && value.slice( 0, 2 ) == "$\"" && value.slice( value.len() - 1 ) == "\"" )
         value = value.slice( 2, value.len() - 1 )
     for ( int i = 0; i < value.len(); i++ )
         if ( value[i] == 59 || value[i] < 32 )
             return ""
-    return value.tolower()
+    value = value.tolower()
+    if ( UU_MODEL_PATHS.len() < 128 )
+        UU_MODEL_PATHS[rawPath] <- value
+    return value
 }
 
 void function UU_ClearRenderRequest()
@@ -396,14 +424,22 @@ void function UU_ApplyLocalCosmetics()
             try { UU_ClearRenderRequest() } catch ( error ) {}
         }
     )
-    printt( "[UU_MATCH] Worker started", GetMapName(), "version=1.4.0" )
+    printt( "[UU_MATCH] Worker started", GetMapName(), "version=1.6.3" )
     while ( true )
     {
         // The positive wait also runs on every idle and error path.
-        WaitFrame()
+        if ( GetMapName() == "mp_lobby" )
+            wait 0.25
+        else
+            WaitFrame()
         WaitEndFrame()
         try
         {
+            if ( GetMapName() == "mp_lobby" )
+            {
+                UU_ClearRenderRequest()
+                continue
+            }
             string state = "inactive"
             string request = ""
             string weaponRef = ""

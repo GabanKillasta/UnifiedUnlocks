@@ -285,15 +285,14 @@ bool BanksStillOwned() {
 bool ReadyTableCurrent(TableToken& current) {
     return g_catalogReady && ReadTableToken(current) && SameTable(current, g_readyTable) && StillResident(g_readyRson);
 }
-bool CamoConfigured(int logical, bool report = true) {
-    TableToken current;
+bool CamoConfigured(int logical, TableToken& current) {
     bool okay = logical >= kApexCamoFirst && logical < kApexCamoFirst + kApexCamoCount && ReadyTableCurrent(current);
     if (okay) {
         const auto& binding = g_catalogBindings[logical - kApexCamoFirst];
         okay = StillResident(binding) && (logical >= kBankFirst || CamoTableMatches(current.count, current.entries, logical, binding.value));
     }
     if (!okay && logical >= kApexCamoFirst && logical < kApexCamoFirst + kApexCamoCount) g_catalogReady = false;
-    if (!okay && report) Reason(State::CamoConfiguration, "full Apex catalog config or selected resident texture is not ready");
+    if (!okay) Reason(State::CamoConfiguration, "full Apex catalog config or selected resident texture is not ready");
     return okay;
 }
 int PhysicalCamo(int logical, BankRole role) {
@@ -301,11 +300,13 @@ int PhysicalCamo(int logical, BankRole role) {
     return logical < kBankFirst ? logical : kBankFirst + int(role);
 }
 bool BindLogicalCamo(int logical, BankRole role) {
-    if (!CamoConfigured(logical)) return false;
-    if (logical < kBankFirst) return true;
+    // One live table and selected-texture check immediately before binding.
+    // The post-engine ownership and restoration phases still read fresh data.
     TableToken current;
+    if (!CamoConfigured(logical, current)) return false;
+    if (logical < kBankFirst) return true;
     const int bank = int(role);
-    if (bank < 0 || bank >= kBankCount || !ReadyTableCurrent(current)) return false;
+    if (bank < 0 || bank >= kBankCount) return false;
     auto& saved = g_bankSnapshots[bank];
     const auto& selected = g_catalogBindings[logical - kApexCamoFirst];
     const bool existing = saved.applied != nullptr;
@@ -330,7 +331,7 @@ void ApplyPreviewBanks() {
     }
 }
 void RefreshApexAvailability(ULONGLONG now) {
-    if (!Variable("uu_apex_assets_ready")) return;
+    if (!g_assetFlag.sent && !Variable("uu_apex_assets_ready")) return;
     static ULONGLONG lastCheck = 0;
     static bool reported = false, publishedReady = false;
     static TableToken reportedTable;
@@ -362,9 +363,10 @@ void RefreshApexAvailability(ULONGLONG now) {
             g_catalogReady = verified;
         }
         ready = g_enabled.load() && g_catalogReady;
-        ReadCamoTable(configuredCount, configuredEntries);
+        if (raw) configuredCount = token.count;
+        else if (!reported || publishedReady != ready || changed) ReadCamoTable(configuredCount, configuredEntries);
     }
-    PublishBoolean("uu_apex_assets_ready", ready);
+    g_assetFlag.Update("uu_apex_assets_ready", ready, now);
     if (!reported || publishedReady != ready || changed) {
         reported = true; publishedReady = ready; reportedTable = token;
         char message[256]{};

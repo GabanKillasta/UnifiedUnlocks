@@ -1,16 +1,16 @@
 {
   "package": "UnifiedUnlocks",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "bytes": 393,
-      "sha256": "d85816efa16b21add2895c35f24047a4b1c7750103bf528c93420e664c32d265"
+      "bytes": 825,
+      "sha256": "d415a130b1d36338a09cc9834f80b68aaec4597c9c9b480b71f1a2e15ed097af"
     },
     {
       "path": "README.md",
-      "bytes": 2675,
-      "sha256": "3561d2ae6aab8a4a1bd36cf99a92d3aa42ed4555d34f65301d74ff5a22794f86"
+      "bytes": 3011,
+      "sha256": "06efbaaa38291de0cdc583847f2b2c9c8ddd9eaa87a176cab1c4e26b5b17f294"
     },
     {
       "path": "icon.png",
@@ -40,12 +40,12 @@
     {
       "path": "manifest.json",
       "bytes": 312,
-      "sha256": "b7e07983a80fb48eacbe683a90b368c88cc4039dfebb21759109521f5930c672"
+      "sha256": "9888db5b8a3b65f55b734e37be4fb9954c0affa124684f43d5b26a640ae5c01b"
     },
     {
       "path": "mod.json",
       "bytes": 4487,
-      "sha256": "1ed283a27b04a39836f747a1b766aedc8e4794edcf2704f092399fe60bb27b65"
+      "sha256": "88810b5f2670b7629735e50eebd47692f6d1259e2d80cbb3972a870939bc7404"
     },
     {
       "path": "mod/scripts/vscripts/_items.nut",
@@ -64,8 +64,8 @@
     },
     {
       "path": "mod/scripts/vscripts/uu_cosmetics.gnut",
-      "bytes": 19898,
-      "sha256": "18088515c57b34186092bba9278f567633a80172873ed187f08fbc71f24591d5"
+      "bytes": 21526,
+      "sha256": "7ef74485937b4723efbe264ab88f4c849020b6df1888da9c2d48cf927b7871b8"
     },
     {
       "path": "paks/Warpaint_restoration.rpak",
@@ -94,8 +94,8 @@
     },
     {
       "path": "plugins/UnifiedUnlocksRender.dll",
-      "bytes": 321024,
-      "sha256": "eec2a03241956d930dc02f3afb9e41a9bf759e6dcd8ca125661681200a4367b8"
+      "bytes": 317952,
+      "sha256": "33647be8e7d497a9cc28f5f2db632422ee4e6f3d848ca33305f48904a9a03f98"
     },
     {
       "path": "sources/APEX-TEXTURE-SOURCES.md",

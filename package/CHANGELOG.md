@@ -1,3 +1,9 @@
+# 1.6.3
+
+Renderer 1.2.2 reduces repeated texture checks and logs native frame timings under UU_RENDER. The base script skips unrelated loadouts, caches unchanged selections and model paths, and does less work in the lobby.
+
+Fully restart Ion after updating. The bundled Large Profile Config Fix 1.0.2 and existing assets are unchanged. Native self-tests and simulated swaps passed. In-game FPS improvements have not been measured.
+
 # 1.6.2
 
 Bundles Large Profile Config Fix 1.0.2; no separate profile-fix install is required. Cosmetic and gameplay payloads are unchanged.
